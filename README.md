@@ -357,7 +357,7 @@ Quality gates (also enforced in CI):
 The rendering stack is [quoin](https://github.com/elcoosp/quoin) (one
 reactive core, many frameworks) and the data stack is
 [`rs-query`](https://github.com/elcoosp/rs-query) (query cache with
-stale‑time/GC); GPUI is supplied by the matching `gpui-pre` snapshot when
+stale‑time/GC); GPUI is the official crates.io `gpui` 0.3.0 package when
 the `gpui` feature is selected.
 
 See [docs/BRAINSTORM.md](https://github.com/elcoosp/navi/blob/main/docs/BRAINSTORM.md) for the full improvement

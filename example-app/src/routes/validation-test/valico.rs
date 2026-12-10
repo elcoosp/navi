@@ -51,7 +51,7 @@ pub struct ValicoTestPage;
 impl RenderOnce for ValicoTestPage {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let raw = use_search!(ValicoTestRoute);
-        let validated = raw.validate().ok().map(|_| raw).unwrap_or_default();
+        let validated = raw.validate().ok().map_or_default(|_| raw);
         div()
             .p_4()
             .child("Valico Test Page")

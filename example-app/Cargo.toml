@@ -25,7 +25,7 @@ gpui = { workspace = true }
 # with `application()` / `init()` / `open_window()` entry points.
 gpui-kit = { workspace = true }
 # Platform backend features (font-kit, X11, Wayland, runtime shaders) that
-# gpui-kit leaves off by default; additive across the shared gpui-pre-platform.
+# gpui-kit leaves off by default; additive across the shared gpui_platform.
 gpui_platform = { workspace = true }
 # quoin runtime pieces used by the host wiring (portable sleep helpers).
 quoin-ui = { workspace = true }

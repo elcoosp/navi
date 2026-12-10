@@ -122,9 +122,7 @@ pub fn push_event_to(log: &EventLog, event: RouterEvent) {
 /// router is installed).
 #[must_use]
 pub fn get_event_log() -> Vec<TimedEvent> {
-    crate::RouterHandle::try_current()
-        .map(|handle| handle.events().get())
-        .unwrap_or_default()
+    crate::RouterHandle::try_current().map_or_default(|handle| handle.events().get())
 }
 
 /// Clears the thread-current router's event log.

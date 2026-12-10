@@ -1,5 +1,5 @@
 use gpui::{
-    App, AppContext, Bounds, Context, IntoElement, ParentElement, Render, Styled, Window,
+    App, AppContext, Bounds, Context, IntoElement, ParentElement, Render, Styled, TaskExt, Window,
     WindowBounds, WindowOptions, div, px, size,
 };
 use gpui_kit::assets::Assets;
@@ -177,7 +177,10 @@ fn main() {
                     root_view
                 },
             )
-            .unwrap();
+            // gpui-kit opens windows asynchronously: the returned task
+            // resolves once the window is open; log failures instead of
+            // dropping the result silently.
+            .detach_and_log_err(cx);
 
             cx.activate(true);
         });

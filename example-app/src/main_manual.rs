@@ -413,9 +413,8 @@ impl Render for BlockerState {
 struct DocsSplatPage;
 impl RenderOnce for DocsSplatPage {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let path = RouterState::try_global(cx)
-            .map(|s| s.current_location().pathname)
-            .unwrap_or_default();
+        let path =
+            RouterState::try_global(cx).map_or_default(|s| s.current_location().pathname);
         let slug = path.strip_prefix("/docs/").unwrap_or("unknown");
         div()
             .child(format!("📄 Documentation: {}", slug))
@@ -469,7 +468,7 @@ mod validator_test {
     impl RenderOnce for ValidatorTestPage {
         fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
             let raw = use_search!(ValidatorTestRoute);
-            let validated = raw.validate().ok().map(|_| raw).unwrap_or_default();
+            let validated = raw.validate().ok().map_or_default(|_| raw);
             div()
                 .p_4()
                 .child("Validator Test Page")
@@ -517,7 +516,7 @@ mod garde_test {
     impl RenderOnce for GardeTestPage {
         fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
             let raw = use_search!(GardeTestRoute);
-            let validated = raw.validate().ok().map(|_| raw).unwrap_or_default();
+            let validated = raw.validate().ok().map_or_default(|_| raw);
             div()
                 .p_4()
                 .child("Garde Test Page")
@@ -564,7 +563,7 @@ mod validify_test {
     impl RenderOnce for ValidifyTestPage {
         fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
             let raw = use_search!(ValidifyTestRoute);
-            let validated = raw.validate().ok().map(|_| raw).unwrap_or_default();
+            let validated = raw.validate().ok().map_or_default(|_| raw);
             div()
                 .p_4()
                 .child("Validify Test Page")
@@ -625,7 +624,7 @@ mod valico_test {
     impl RenderOnce for ValicoTestPage {
         fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
             let raw = use_search!(ValicoTestRoute);
-            let validated = raw.validate().ok().map(|_| raw).unwrap_or_default();
+            let validated = raw.validate().ok().map_or_default(|_| raw);
             div()
                 .p_4()
                 .child("Valico Test Page")

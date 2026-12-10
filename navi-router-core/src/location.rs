@@ -59,10 +59,7 @@ impl Location {
         Ok(Self {
             pathname: parsed.path().to_string(),
             search,
-            hash: parsed
-                .fragment()
-                .map(|s| format!("#{s}"))
-                .unwrap_or_default(),
+            hash: parsed.fragment().map_or_default(|s| format!("#{s}")),
             state: serde_json::Value::Null,
         })
     }

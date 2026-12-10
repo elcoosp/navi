@@ -78,8 +78,7 @@ pub fn use_match(_input: TokenStream) -> TokenStream {
         {
             let state = ::navi_router::RouterHandle::current();
             state.read().current_match.clone()
-                .map(|(params, node)| (node.id.clone(), params))
-                .unwrap_or_default()
+                .map_or_default(|(params, node)| (node.id.clone(), params))
         }
     };
     expanded.into()

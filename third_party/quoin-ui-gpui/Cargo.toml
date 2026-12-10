@@ -1,0 +1,28 @@
+# Vendored copy of quoin-ui-gpui from elcoosp/quoin@e4edf57 (MIT), patched
+# into the workspace via `[patch."git+https://github.com/elcoosp/quoin?branch=main"]`
+# in the root Cargo.toml. The only change from upstream e4edf57 is the
+# `extern crate gpui_kit as gpui` alias in src/lib.rs (upstream fixed the
+# same defect in 2434bca by adding a direct gpui dep; that rev cannot be
+# fetched yet — see the quoin note in the root Cargo.toml). Drop this
+# vendored copy once quoin main is fetchable again.
+[package]
+name = "quoin-ui-gpui"
+version = "0.1.0"
+edition = "2024"
+description = "GPUI backend for quoin-ui Universal Component Protocol"
+license = "MIT"
+repository = "https://github.com/elcoosp/quoin"
+documentation = "https://quoin-docs.vercel.app"
+keywords = ["reactive", "ui", "gpui", "state", "components"]
+
+[dependencies]
+quoin-ui = { git = "https://github.com/elcoosp/quoin", branch = "main" }
+log = "0.4"
+gpui-kit = { version = "0.13", optional = true, default-features = false, features = ["component"] }
+
+[features]
+gpui = ["dep:gpui-kit", "gpui-kit/gpui-pre"]
+gpui-fast = ["dep:gpui-kit", "gpui-kit/gpui-fast"]
+
+# Standalone package (patched in as a path dependency); not a workspace member.
+[workspace]
