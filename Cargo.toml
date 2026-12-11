@@ -1,7 +1,5 @@
 [workspace]
 resolver = "2"
-# Vendored quoin-ui-gpui (own empty workspace); built as a path dependency.
-exclude = ["third_party/quoin-ui-gpui"]
 members = [
     "navi-test",
     "stubs/history-navigation",
@@ -20,11 +18,11 @@ version = "0.2.0"
 [workspace.dependencies]
 # GPUI is the official crates.io `gpui` 0.3.0 package (zed-industries/gpui),
 # replacing the former zed-git pin and the `gpui-pre-*` snapshot crates.
-# The gpui-kit stack is patched to longbridge/gpui-kit `main` below, whose
-# workspace already builds on official gpui 0.3.0 — so every crate shares
-# one GPUI (a second, distinct GPUI crate's types cannot cross into
-# gpui-component APIs). Remove the `[patch.crates-io]` table once a
-# gpui-kit release built on official gpui is published to crates.io.
+# gpui-kit is consumed from longbridge/gpui-kit `main`, whose workspace
+# already builds on official gpui 0.3.0 — so every crate shares one GPUI
+# (a second, distinct GPUI crate's types cannot cross into gpui-component
+# APIs). Switch back to a crates.io version once gpui-kit publishes a
+# release built on official gpui.
 #
 # GPUI is a **binding** dependency in this workspace: only `example-app`
 # (the host application) and the quoin GPUI adapter reference it. Every
@@ -35,7 +33,7 @@ gpui_platform = { version = "0.3.0", default-features = false, features = ["font
 # GPUI, gpui-base, gpui-component and the bundled assets). The styled
 # component catalog is consumed through `gpui_kit::component`, never via a
 # direct `gpui-component` dependency.
-gpui-kit = "0.13.0"
+gpui-kit = { git = "https://github.com/longbridge/gpui-kit?branch=main#crates/kit" }
 
 # quoin is the framework-agnostic reactive system + renderer contract every
 # navi library crate builds on:
@@ -43,7 +41,7 @@ gpui-kit = "0.13.0"
 # - `quoin-ui` — the runtime `Node` UI tree the router components and
 #   devtools render through;
 # - `quoin-ui-gpui` — the GPUI adapter that materializes `Node` trees with
-#   real gpui-component widgets (used by example-app only).
+#   real gpui-kit component widgets (used by example-app only).
 #
 # Local path dependencies: quoin's navi-migration extensions (runtime Node
 # model + renderer) are local commits, and the latest rs-query main depends
@@ -51,19 +49,11 @@ gpui-kit = "0.13.0"
 # the three clones must sit side by side (workspaces/{quoin,rs-query,
 # navi}). Once quoin/rs-query publish releases carrying these changes,
 # these become plain version/git dependencies.
-# Locked to e4edf57 ("replace gpui-component with gpui-kit, eliminate
-# gpui-pre") via Cargo.lock: the gpui-kit-backed quoin-ui-gpui. Later
-# quoin main revs currently cannot be fetched by cargo (a
-# `third_party/gpui-fast-patched` submodule was added without a
-# `.gitmodules`), so the precise lock pin stands until upstream fixes
-# that; a plain `cargo update` of quoin would re-resolve to broken HEAD.
-# quoin-ui-gpui now requires exactly one engine feature (`gpui` here,
-# or `gpui-fast`).
+# quoin-ui-gpui requires exactly one engine feature (`gpui` here, or
+# `gpui-fast`).
 quoin-core = { git = "https://github.com/elcoosp/quoin", branch = "main" }
 quoin-ui = { git = "https://github.com/elcoosp/quoin", branch = "main" }
-# Vendored (see third_party/quoin-ui-gpui): carries the one-line
-# `extern crate gpui_kit as gpui` alias fix missing at quoin@e4edf57.
-quoin-ui-gpui = { path = "third_party/quoin-ui-gpui", features = ["gpui"] }
+quoin-ui-gpui = { git = "https://github.com/elcoosp/quoin", branch = "main", features = ["gpui"] }
 send_wrapper = "0.6"
 
 # rs-query main (0.2.0) — fully GUI-framework agnostic: its runtime seam
@@ -98,14 +88,6 @@ pedantic = { level = "warn", priority = -1 }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
-
-# The gpui-kit stack on crates.io (0.13.0) still builds on the `gpui-pre`
-# snapshots; gpui-kit `main` has moved to official gpui 0.3.0. Patch the
-# kit crate to that git stack so quoin-ui-
-# gpui and this workspace share the official `gpui` crate declared above.
-# Drop this table when gpui-kit publishes an official-gpui release.
-[patch.crates-io]
-gpui-kit = { git = "https://github.com/longbridge/gpui-kit?branch=main#crates/kit" }
 
 
 

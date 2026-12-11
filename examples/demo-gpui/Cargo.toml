@@ -11,13 +11,9 @@ navi-demo-core = { path = "../demo-core", features = ["gpui"] }
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
 # The `gpui_kit` name must likewise be in scope for emitter-generated code.
-gpui-kit = { version = "0.13", default-features = false, features = ["component"] }
+gpui-kit = { git = "https://github.com/longbridge/gpui-kit?branch=main#crates/kit", default-features = false, features = ["component"] }
 quoin = { git = "https://github.com/elcoosp/quoin", branch = "main", features = ["gpui"] }
 
-[patch.crates-io]
-# gpui-kit on crates.io (0.13.0) still builds on gpui-pre snapshots; patch
-# to gpui-kit `main`, which builds on official gpui 0.3.0.
-gpui-kit = { git = "https://github.com/longbridge/gpui-kit?branch=main#crates/kit" }
 
 
 # Standalone example workspace: detached from the navi workspace above.
