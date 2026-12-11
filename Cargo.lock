@@ -6518,7 +6518,7 @@ dependencies = [
 [[package]]
 name = "quoin-core"
 version = "0.4.0"
-source = "git+https://github.com/elcoosp/quoin?branch=main#951c30178fb13b2241af25a5c16dbef6ffc96950"
+source = "git+https://github.com/elcoosp/quoin?branch=main#d1987f78b47bd284cb894d922496945276a4da6c"
 dependencies = [
  "futures-channel",
  "futures-core",
@@ -6534,12 +6534,12 @@ dependencies = [
 [[package]]
 name = "quoin-ui"
 version = "0.1.0"
-source = "git+https://github.com/elcoosp/quoin?branch=main#951c30178fb13b2241af25a5c16dbef6ffc96950"
+source = "git+https://github.com/elcoosp/quoin?branch=main#d1987f78b47bd284cb894d922496945276a4da6c"
 
 [[package]]
 name = "quoin-ui-gpui"
 version = "0.1.0"
-source = "git+https://github.com/elcoosp/quoin?branch=main#951c30178fb13b2241af25a5c16dbef6ffc96950"
+source = "git+https://github.com/elcoosp/quoin?branch=main#d1987f78b47bd284cb894d922496945276a4da6c"
 dependencies = [
  "gpui",
  "gpui-kit",
@@ -7356,7 +7356,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8050abb251097357e24aff63ba2c52a6309ecb7d23a5474023df960a02694d8"
 dependencies = [
  "annotate-snippets",
- "base64 0.21.7",
+ "base64 0.23.1",
  "encoding_rs_io",
  "granit-parser",
  "nohash-hasher",
