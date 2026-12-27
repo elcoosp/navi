@@ -1,6 +1,9 @@
-use gpui::{IntoElement, RenderOnce, Window, App, ParentElement, Styled, div, rgb};
+use gpui::{
+    App, InteractiveElement, IntoElement, ParentElement, RenderOnce, Styled, Window, div, rgb,
+};
 use navi_macros::define_route;
-use navi_router::components::{Link, Outlet};
+use navi_router::Navigator;
+use navi_router::components::{Link, Outlet, PreloadType};
 use navi_router::RouterHandle;
 use quoin_ui_gpui::NodeElement;
 
@@ -9,11 +12,18 @@ struct RootLayout;
 
 impl RenderOnce for RootLayout {
     fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let meta = RouterHandle::current().read().current_meta();
+        let handle = RouterHandle::current();
+        let state = handle.read();
+        let meta = state.current_meta();
         let title = meta.get("title").and_then(|v| v.as_str()).unwrap_or("Navi App");
+        let can_back = state.can_go_back();
+        let can_forward = state.can_go_forward();
+        drop(state);
 
         // Update the window title
         window.set_window_title(title);
+
+        let navigator = Navigator::new();
 
         div()
             .size_full()
@@ -29,6 +39,18 @@ impl RenderOnce for RootLayout {
                     .p_4()
                     .bg(rgb(0x0031_3244))
                     .child(format!("🌐 {title}"))
+                    // Back/forward history controls (plan Phase 6 root
+                    // updates), gated by the history stack.
+                    .child(if can_back {
+                        history_button(&navigator, "◀ Back", true)
+                    } else {
+                        history_button(&navigator, "◀ Back", false).opacity(0.4)
+                    })
+                    .child(if can_forward {
+                        history_button(&navigator, "Forward ▶", true)
+                    } else {
+                        history_button(&navigator, "Forward ▶", false).opacity(0.4)
+                    })
                     .child(NodeElement(Link::new("/").child("🏠 Home").build()))
                     .child(NodeElement(Link::new("/about").child("ℹ️ About").build()))
                     .child(NodeElement(Link::new("/users").child("👥 Users").build()))
@@ -48,10 +70,40 @@ impl RenderOnce for RootLayout {
                     .child(NodeElement(Link::new("/profile").child("👤 Profile (pathless)").build()))
                     .child(NodeElement(Link::new("/nonexistent").child("❌ 404 Test").build()))
                     .child(NodeElement(Link::new("/dashboard/missing").child("📉 Scoped 404").build()))
-                    .child(NodeElement(Link::new("/posts?page=1").child("📄 Posts").build())),
+                    // Preload-on-hover demo (plan Phase 6 root updates):
+                    // `Intent` starts the /posts loaders after the hover
+                    // delay, de-duplicated per href.
+                    .child(
+                        NodeElement(
+                            Link::new("/posts")
+                                .preload(PreloadType::Intent)
+                                .child("📄 Posts (hover preloads)")
+                                .build(),
+                        ),
+                    ),
             )
             .child(div().flex_1().p_4().child(NodeElement(Outlet::new().build())))
     }
+}
+
+/// One history control: `◀ Back` / `Forward ▶` navigating through the
+/// router's history stack.
+fn history_button(navigator: &Navigator, label: &'static str, enabled: bool) -> gpui::Div {
+    div()
+        .cursor_pointer()
+        .child(label)
+        .on_mouse_down(gpui::MouseButton::Left, {
+            let nav = navigator.clone();
+            move |_, _, _| {
+                if enabled {
+                    if label.starts_with('◀') {
+                        nav.back();
+                    } else {
+                        nav.forward();
+                    }
+                }
+            }
+        })
 }
 
 define_route!(
