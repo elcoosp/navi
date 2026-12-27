@@ -224,6 +224,181 @@ fn test_get_loader_data_unit_params_and_idle_state() {
     );
 }
 
+/// Plan docs/feature-parity.md §5.1: "Loader status badge (Idle / Loading /
+/// Ready / Error)". The devtools Routes tab reads per-route loader status
+/// through `RouterState::loader_status_for_route`, which must reflect every
+/// loader transition the adapter drives (navigation spawn, preload, data,
+/// redirect/not-found, error).
+#[test]
+fn test_loader_status_for_route_lifecycle() {
+    let (queued, handle) = setup();
+    // Never-run route: Idle.
+    assert_eq!(
+        handle.read().loader_status_for_route("user"),
+        LoaderState::Idle
+    );
+
+    handle.update(|state| {
+        state.register_loader_factory(
+            "user",
+            Arc::new(
+                move |params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    let id = params.get("id").cloned().unwrap_or_default();
+                    rs_query::Query::new(
+                        rs_query::QueryKey::new("navi_loader")
+                            .with("route", "user")
+                            .with("params", serde_json::json!({"id": id}).to_string()),
+                        move || {
+                            let id = id.clone();
+                            async move { Ok(LoaderOutcome::Data(AnyData::new(id))) }
+                        },
+                    )
+                },
+            ),
+        );
+        state.register_loader_factory(
+            "home",
+            Arc::new(
+                |_params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    rs_query::Query::new(
+                        rs_query::QueryKey::new("navi_loader")
+                            .with("route", "home")
+                            .with("params", "null"),
+                        || async move { Err(rs_query::QueryError::Network("db down".to_string())) },
+                    )
+                },
+            ),
+        );
+    });
+
+    // Spawned navigation loader: Loading until the queued host drains.
+    handle.update(|state| {
+        state.navigate(Location::new("/users/9"), &NavigateOptions::default());
+    });
+    assert_eq!(
+        handle.read().loader_status_for_route("user"),
+        LoaderState::Loading
+    );
+    queued.run_until_parked();
+    assert_eq!(
+        handle.read().loader_status_for_route("user"),
+        LoaderState::Ready
+    );
+
+    // A failing loader surfaces as `Error` with the query error message.
+    handle.update(|state| {
+        state.navigate(Location::new("/"), &NavigateOptions::default());
+    });
+    assert_eq!(
+        handle.read().loader_status_for_route("home"),
+        LoaderState::Loading
+    );
+    queued.run_until_parked();
+    match handle.read().loader_status_for_route("home") {
+        LoaderState::Error(msg) => assert!(msg.contains("db down"), "unexpected message: {msg}"),
+        other => panic!("expected Error(\"…\"), got {other:?}"),
+    }
+}
+
+/// Preloads drive the same per-route status transitions as navigation
+/// loaders: the devtools badge shows `Ready` for a route whose data arrived
+/// through a hover/viewport preload, before any navigation loader ran.
+#[test]
+fn test_loader_status_for_route_after_preload() {
+    let (queued, handle) = setup();
+    handle.update(|state| {
+        state.register_loader_factory(
+            "user",
+            Arc::new(
+                move |params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    let id = params.get("id").cloned().unwrap_or_default();
+                    rs_query::Query::new(
+                        rs_query::QueryKey::new("navi_loader")
+                            .with("route", "user")
+                            .with("params", serde_json::json!({"id": id}).to_string()),
+                        move || {
+                            let id = id.clone();
+                            async move { Ok(LoaderOutcome::Data(AnyData::new(id))) }
+                        },
+                    )
+                },
+            ),
+        );
+    });
+    handle.update(|state| {
+        state.preload_location(&Location::new("/users/3"));
+    });
+    assert_eq!(
+        handle.read().loader_status_for_route("user"),
+        LoaderState::Loading
+    );
+    queued.run_until_parked();
+    assert_eq!(
+        handle.read().loader_status_for_route("user"),
+        LoaderState::Ready
+    );
+}
+
+/// Plan docs/feature-parity.md §6: `routes/posts/$id.rs` demonstrates a
+/// detail loader running "parallel with `/posts` layout loader" — the core
+/// emits one `SpawnLoader` per matched node with a loader, so the adapter
+/// runs both factories for a single navigation of the child route.
+#[test]
+fn test_layout_and_leaf_loaders_both_run() {
+    let mut tree = setup_tree();
+    let mut posts = node("posts", "/posts");
+    posts.has_loader = true;
+    tree.add_route(posts);
+    let mut post = node("posts_param_id", "/posts/$id");
+    post.has_loader = true;
+    post.parent = Some("posts".into());
+    tree.add_route(post);
+    let (queued, handle) = setup_with(tree);
+    handle.update(|state| {
+        for route in ["posts", "posts_param_id"] {
+            let owned = route.to_string();
+            state.register_loader_factory(
+                route,
+                Arc::new(
+                    move |_params: &HashMap<String, String>, _search: &serde_json::Value| {
+                        let owned = owned.clone();
+                        rs_query::Query::new(
+                            rs_query::QueryKey::new("navi_loader")
+                                .with("route", owned.clone())
+                                .with("params", "null"),
+                            move || {
+                                let owned = owned.clone();
+                                async move { Ok(LoaderOutcome::Data(AnyData::new(owned))) }
+                            },
+                        )
+                    },
+                ),
+            );
+        }
+    });
+    handle.update(|state| {
+        state.navigate(Location::new("/posts/9"), &NavigateOptions::default());
+    });
+    // Both loaders of the matched chain are in flight together.
+    assert_eq!(
+        handle.read().loader_status_for_route("posts"),
+        LoaderState::Loading
+    );
+    assert_eq!(
+        handle.read().loader_status_for_route("posts_param_id"),
+        LoaderState::Loading
+    );
+    queued.run_until_parked();
+    assert_eq!(
+        handle.read().loader_status_for_route("posts"),
+        LoaderState::Ready
+    );
+    assert_eq!(
+        handle.read().loader_status_for_route("posts_param_id"),
+        LoaderState::Ready
+    );
+}
+
 #[test]
 fn test_loader_factory_redirect_and_not_found() {
     // Redirect outcome: the continuation navigates to the redirect target.
