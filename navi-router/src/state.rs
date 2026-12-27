@@ -348,6 +348,19 @@ pub struct RouterState {
     pub not_found_attempt: Option<String>,
     pub default_pending_ms: u64,
     pub default_pending_min_ms: u64,
+    /// Suspense-timing gate (docs/feature-parity.md §1.6): navigation
+    /// loaders currently in flight. Drives `suspense_fallback_visible`
+    /// independently of query-cache preloads.
+    suspense_pending_loaders: usize,
+    /// Instant the first navigation loader of the current cycle started;
+    /// `None` outside a pending cycle.
+    suspense_pending_since: Option<std::time::Instant>,
+    /// Whether the fallback is currently held visible (after `pending_ms`
+    /// fired, until `pending_min_ms` past the show instant elapses).
+    suspense_show_fallback: bool,
+    /// Instant the fallback became visible; anchors the `pending_min_ms`
+    /// hold.
+    suspense_shown_at: Option<std::time::Instant>,
     /// Guards against infinite not-found recursion (see
     /// `handle_navigation_effects`).
     navigating_not_found: bool,
@@ -569,6 +582,10 @@ impl RouterState {
             not_found_attempt: None,
             default_pending_ms: options.default_pending_ms,
             default_pending_min_ms: options.default_pending_min_ms,
+            suspense_pending_loaders: 0,
+            suspense_pending_since: None,
+            suspense_show_fallback: false,
+            suspense_shown_at: None,
             navigating_not_found: false,
             scroll_reset_pending: false,
             scroll_positions: ScrollPositions::new(),
@@ -584,27 +601,39 @@ impl RouterState {
     // History delegates. The core re-matches on traversal; we mirror its
     // fresh `current_match` into the state copy the UI reads.
     pub fn back(&mut self) -> bool {
+        let previous_ids = self.matched_ancestor_ids();
+        let from_loc = self.current_location();
         let moved = self.core.back();
         if moved {
             self.current_match = self.core.current_match.clone();
             self.refresh_match_caches();
+            let to_loc = self.current_location();
+            self.fire_lifecycle_hooks(&previous_ids, &from_loc, &to_loc);
         }
         moved
     }
 
     pub fn forward(&mut self) -> bool {
+        let previous_ids = self.matched_ancestor_ids();
+        let from_loc = self.current_location();
         let moved = self.core.forward();
         if moved {
             self.current_match = self.core.current_match.clone();
             self.refresh_match_caches();
+            let to_loc = self.current_location();
+            self.fire_lifecycle_hooks(&previous_ids, &from_loc, &to_loc);
         }
         moved
     }
 
     pub fn go(&mut self, delta: isize) {
+        let previous_ids = self.matched_ancestor_ids();
+        let from_loc = self.current_location();
         self.core.go(delta);
         self.current_match = self.core.current_match.clone();
         self.refresh_match_caches();
+        let to_loc = self.current_location();
+        self.fire_lifecycle_hooks(&previous_ids, &from_loc, &to_loc);
     }
 
     #[must_use]
@@ -742,6 +771,9 @@ impl RouterState {
                 }
                 // All before_load passed, proceed with core navigation
                 handle.update(|state| {
+                    let previous_ids = state.matched_ancestor_ids();
+                    let from_loc = state.current_location();
+                    let to_loc = loc_clone.clone();
                     let effects =
                         state
                             .core
@@ -749,16 +781,21 @@ impl RouterState {
                     state.current_match = state.core.current_match.clone();
                     state.refresh_match_caches();
                     state.handle_navigation_effects(effects);
+                    state.fire_lifecycle_hooks(&previous_ids, &from_loc, &to_loc);
                 });
             }));
             return;
         }
 
         // No before_load hooks, direct navigation
+        let previous_ids = self.matched_ancestor_ids();
         let effects = self.core.navigate_with(loc.clone(), options, matched);
         self.current_match = self.core.current_match.clone();
         self.refresh_match_caches();
         self.handle_navigation_effects(effects);
+        if let Some(from_loc) = &from {
+            self.fire_lifecycle_hooks(&previous_ids, from_loc, &loc);
+        }
         self.dispatch(&RouterEvent::Resolved { from, to: loc });
     }
 
@@ -778,8 +815,18 @@ impl RouterState {
                         let query_options = query.options.clone();
                         let handle = current_handle_of(self);
 
+                        // The fetch future is pushed before the show timer
+                        // (armed in `suspense_loader_started`), so under the
+                        // queued test host the loader completes before its
+                        // timer pops — the no-flash ordering. Real executors
+                        // interleave; the gate re-checks liveness at fire
+                        // time either way.
                         self.host.spawn(Box::pin(async move {
-                            match (fetch_fn)().await {
+                            let result = (fetch_fn)().await;
+                            // The fetch finished (any outcome): leave the
+                            // suspense pending cycle before dispatching.
+                            handle.update(RouterState::suspense_loader_finished);
+                            match result {
                                 Ok(outcome) => match outcome {
                                     LoaderOutcome::Data(data) => {
                                         client.set_query_data(&key, data, query_options.clone());
@@ -812,6 +859,7 @@ impl RouterState {
                                 }
                             }
                         }));
+                        self.suspense_loader_started();
                     }
                 }
                 NavigationEffect::Redirect { to, replace } => {
@@ -917,10 +965,14 @@ impl RouterState {
                 to: to.clone(),
             });
         }
+        let previous_ids = self.matched_ancestor_ids();
         let effects = self.core.transact(ops);
         self.current_match = self.core.current_match.clone();
         self.refresh_match_caches();
         self.handle_navigation_effects(effects);
+        if let (Some(from_loc), Some(to_loc)) = (from.as_ref(), &to) {
+            self.fire_lifecycle_hooks(&previous_ids, from_loc, to_loc);
+        }
         if let Some(to) = to {
             self.dispatch(&RouterEvent::Resolved { from, to });
         }
@@ -1158,9 +1210,127 @@ impl RouterState {
         meta
     }
 
+    /// Root→leaf route IDs of the current match (empty when nothing is
+    /// matched). The matched leaf itself is included.
+    fn matched_ancestor_ids(&self) -> Vec<String> {
+        match &self.current_match {
+            Some((_, node)) => self
+                .route_tree
+                .ancestors(&node.id)
+                .iter()
+                .map(|n| n.id.clone())
+                .collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// Fires the matched routes' lifecycle hooks for a committed navigation:
+    /// `on_leave` for every route in the previous match that is not in the
+    /// next one (leaf→root, unmount order), then `on_enter` for every newly
+    /// entered route (root→leaf, mount order). Hooks receive the location
+    /// being left / entered respectively.
+    ///
+    /// No match (404 navigation) keeps the previous match by design, so no
+    /// lifecycle transition fires there.
+    fn fire_lifecycle_hooks(&self, previous_ids: &[String], from: &Location, to: &Location) {
+        use std::collections::HashSet;
+
+        let current_ids = self.matched_ancestor_ids();
+        let current_set: HashSet<&String> = current_ids.iter().collect();
+        let previous_set: HashSet<&String> = previous_ids.iter().collect();
+
+        for id in previous_ids.iter().rev() {
+            if !current_set.contains(id)
+                && let Some(node) = self.route_tree.get_node(id)
+                && let Some(hook) = &node.on_leave
+            {
+                log::debug!("on_leave: {id}");
+                hook(from);
+            }
+        }
+        for id in &current_ids {
+            if !previous_set.contains(id)
+                && let Some(node) = self.route_tree.get_node(id)
+                && let Some(hook) = &node.on_enter
+            {
+                log::debug!("on_enter: {id}");
+                hook(to);
+            }
+        }
+    }
+
     #[must_use]
     pub fn has_pending_loader(&self) -> bool {
         self.query_client.is_fetching()
+    }
+
+    /// Whether the suspense fallback should be rendered right now: a
+    /// navigation loader is still pending past `default_pending_ms`, or the
+    /// `default_pending_min_ms` hold after resolution has not elapsed yet
+    /// (docs/feature-parity.md §1.6). [`SuspenseBoundary`](crate::SuspenseBoundary)
+    /// reads this in `build`; query-cache preloads never trip it.
+    #[must_use]
+    pub fn suspense_fallback_visible(&self) -> bool {
+        self.suspense_show_fallback
+    }
+
+    /// Arms the suspense show timer for a newly pending navigation-loader
+    /// cycle. Called after the fetch future is pushed, once per cycle: the
+    /// fallback shows only if loaders are still pending when
+    /// `default_pending_ms` elapses.
+    fn suspense_loader_started(&mut self) {
+        self.suspense_pending_loaders += 1;
+        if self.suspense_pending_loaders > 1 {
+            return; // cycle already armed
+        }
+        self.suspense_pending_since = Some(std::time::Instant::now());
+        let delay = std::time::Duration::from_millis(self.default_pending_ms);
+        let handle = current_handle_of(self);
+        self.host.spawn(Box::pin(async move {
+            quoin_core::sleep(delay).await;
+            handle.update(|state| {
+                if state.suspense_pending_since.is_some()
+                    && state.suspense_pending_loaders > 0
+                    && !state.suspense_show_fallback
+                {
+                    state.suspense_show_fallback = true;
+                    state.suspense_shown_at = Some(std::time::Instant::now());
+                }
+            });
+            handle.refresh();
+        }));
+    }
+
+    /// Steps the suspense gate out of a pending cycle: called when a
+    /// navigation loader finishes (any outcome). The last finishing loader
+    /// hides the fallback immediately unless `default_pending_min_ms` is
+    /// still owed since it was shown, in which case a hold timer keeps it
+    /// visible for the remainder.
+    fn suspense_loader_finished(&mut self) {
+        self.suspense_pending_loaders = self.suspense_pending_loaders.saturating_sub(1);
+        if self.suspense_pending_loaders > 0 {
+            return; // sibling loaders still pending
+        }
+        self.suspense_pending_since = None;
+        let Some(shown_at) = self.suspense_shown_at else {
+            return; // never shown: no hold owed
+        };
+        let min = std::time::Duration::from_millis(self.default_pending_min_ms);
+        let remaining = min.saturating_sub(shown_at.elapsed());
+        if remaining.is_zero() {
+            self.suspense_show_fallback = false;
+            self.suspense_shown_at = None;
+            return;
+        }
+        let handle = current_handle_of(self);
+        self.host.spawn(Box::pin(async move {
+            quoin_core::sleep(remaining).await;
+            handle.update(|state| {
+                state.suspense_show_fallback = false;
+                state.suspense_shown_at = None;
+            });
+            handle.refresh();
+        }));
     }
 }
 
