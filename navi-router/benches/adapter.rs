@@ -175,12 +175,35 @@ fn bench_loader_status(c: &mut Criterion) {
     });
 }
 
+fn bench_loader_cancel_and_error(c: &mut Criterion) {
+    // Per-frame costs of the loader error/cancellation seams
+    // (docs/feature-parity.md loaders row). The parked bench host never
+    // runs fetches, so a spawned loader's badge stays `Loading` — the
+    // error *hit* path is covered by `navi-test` instead. Measured here:
+    // the leaf-first healthy-chain probe behind `ErrorBoundary` (the
+    // per-frame miss path) and the cancellation registry's miss lookup.
+    let handle = setup();
+    handle.update(|state| {
+        state.navigate(Location::new("/users/1"), &NavigateOptions::default());
+    });
+    c.bench_function("state/current_loader_error_none", |b| {
+        // Healthy chain: the probe walks every chain id and misses.
+        b.iter(|| handle.read().current_loader_error().is_none());
+    });
+    c.bench_function("state/cancel_loader_miss", |b| {
+        b.iter(|| {
+            handle.update(|state| state.cancel_loader(black_box("about")));
+        });
+    });
+}
+
 criterion_group!(
     benches,
     bench_read_state,
     bench_scroll_positions,
     bench_path_is_active,
     bench_navigation,
-    bench_loader_status
+    bench_loader_status,
+    bench_loader_cancel_and_error
 );
 criterion_main!(benches);
