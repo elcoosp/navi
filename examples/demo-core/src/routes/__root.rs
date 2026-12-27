@@ -18,6 +18,7 @@ fn link_bar() -> Node {
         ("/about", "About"),
         ("/users/1", "User 1"),
         ("/slow", "Slow loader"),
+        ("/error_demo", "Error boundary"),
         ("/guarded", "Guarded"),
         ("/search", "Search"),
         ("/nope", "404"),
