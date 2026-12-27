@@ -1,6 +1,7 @@
 //! Framework-agnostic router components rendering `quoin_ui::Node` trees.
 
 pub mod awaited;
+pub mod error_boundary;
 pub mod link;
 pub mod outlet;
 pub mod router_provider;
@@ -8,6 +9,7 @@ pub mod scroll_restoration;
 pub mod suspense_boundary;
 
 pub use awaited::Awaited;
+pub use error_boundary::ErrorBoundary;
 pub use link::{Link, PreloadType};
 pub use outlet::{Outlet, register_route_component};
 pub use router_provider::RouterProvider;
