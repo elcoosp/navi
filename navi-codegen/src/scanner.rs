@@ -152,28 +152,63 @@ pub fn scan_routes(config: &NaviConfig) -> Result<Vec<RouteInfo>> {
             .then_with(|| a.relative_path.cmp(&b.relative_path))
     });
 
-    warn_duplicate_patterns(&routes);
+    check_duplicate_patterns(&routes)?;
 
     Ok(routes)
 }
 
-fn warn_duplicate_patterns(routes: &[RouteInfo]) {
-    let mut pattern_map: std::collections::BTreeMap<String, Vec<&str>> =
+/// `{-$name}` optional-segment file stems: `{-$lang}` yields `lang`.
+///
+/// Returns `None` for malformed stems (`{-}`, `{-$}`), which stay literal
+/// segments.
+fn optional_segment_name(stem: &str) -> Option<&str> {
+    let rest = stem.strip_prefix("{-$")?;
+    let name = rest.strip_suffix('}')?;
+    if name.is_empty() || name.contains('$') {
+        None
+    } else {
+        Some(name)
+    }
+}
+
+/// Mirrors `RouteTree::validate`: layouts may stack freely on one pattern
+/// (root + pathless layouts + index are the normal nesting model), but a
+/// pattern claimed by two or more non-layout routes is a hard error listing
+/// the conflicting routes.
+///
+/// # Errors
+/// Returns an error enumerating every pattern claimed by more than one
+/// non-layout route.
+fn check_duplicate_patterns(routes: &[RouteInfo]) -> Result<()> {
+    let mut by_pattern: std::collections::BTreeMap<&str, Vec<&RouteInfo>> =
         std::collections::BTreeMap::new();
     for route in routes {
-        pattern_map
-            .entry(route.route_pattern.clone())
+        by_pattern
+            .entry(route.route_pattern.as_str())
             .or_default()
-            .push(&route.route_id);
+            .push(route);
     }
-    for (pattern, ids) in pattern_map {
-        if ids.len() > 1 {
-            eprintln!(
-                "Warning: Duplicate route pattern '{pattern}' detected (used by {ids:?}). \
-                 Ensure layout/index are properly nested."
-            );
+
+    let mut conflicts: Vec<String> = Vec::new();
+    for (pattern, group) in &by_pattern {
+        if group.iter().filter(|route| !route.is_layout()).count() < 2 {
+            continue;
         }
+        let claimants = group
+            .iter()
+            .map(|route| format!("{} ({})", route.route_id, route.relative_path.display()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        conflicts.push(format!("  - `{pattern}` used by {claimants}"));
     }
+
+    if conflicts.is_empty() {
+        return Ok(());
+    }
+    Err(anyhow::anyhow!(
+        "Duplicate route patterns detected:\n{}",
+        conflicts.join("\n")
+    ))
 }
 
 fn parse_route_file(
@@ -276,6 +311,11 @@ fn file_stem_to_module_ident(stem: &str) -> String {
         .strip_prefix('(')
         .and_then(|s| s.strip_suffix(')'))
         .unwrap_or(stem);
+    // An optional segment `{-$param}` maps to a first-class `optional_param`
+    // identifier instead of a braced literal.
+    if let Some(name) = optional_segment_name(stripped) {
+        return escape_rust_keyword(format!("optional_{name}"));
+    }
     let s = stripped.replace(['-', '.'], "_");
     let ident = if s == "$" {
         "splat".to_string()
@@ -331,6 +371,12 @@ fn file_stem_to_url_segment(name: &str) -> Option<String> {
     }
     if name.starts_with('(') && name.ends_with(')') {
         return None;
+    }
+    // Optional segment `{-$param}` (and only that form — malformed stems
+    // like `{-}` stay literal) is emitted canonically so
+    // `RoutePattern::parse` sees an optional parameter.
+    if let Some(param) = optional_segment_name(name) {
+        return Some(format!("{{-${param}}}"));
     }
     Some(name.to_string())
 }
@@ -625,6 +671,97 @@ mod tests {
         let routes = scan_routes(&config).expect("ok");
         let same = routes.iter().filter(|r| r.route_id == "Same").count();
         assert_eq!(same, 1, "duplicate ids are deduped");
+    }
+
+    /// Chunk 7.2 acceptance: two page routes claiming the same pattern are a
+    /// hard error listing the conflicting routes, not a warning. The classic
+    /// collision is two route groups `(a)/x.rs` and `(b)/x.rs` both mapping
+    /// to `/x`.
+    #[test]
+    fn test_duplicate_page_patterns_are_a_hard_error() {
+        let (_d, config) = fixture(&[
+            (
+                "(marketing)/about.rs",
+                "define_route!(RouteA, path: \"/about\");",
+            ),
+            (
+                "(shop)/about.rs",
+                "define_route!(RouteB, path: \"/about\");",
+            ),
+        ]);
+        let err = scan_routes(&config).expect_err("duplicate page patterns must fail the scan");
+        let message = err.to_string();
+        assert!(
+            message.contains("/about"),
+            "error names the pattern: {message}"
+        );
+        assert!(
+            message.contains("RouteA") && message.contains("RouteB"),
+            "error lists the conflicting route ids: {message}"
+        );
+        assert!(
+            message.contains("(marketing)/about.rs") && message.contains("(shop)/about.rs"),
+            "error lists the conflicting files: {message}"
+        );
+    }
+
+    /// Three routes on one pattern stay a conflict when two of them are
+    /// non-layout routes — mirrors `RouteTree::validate`, where a pattern
+    /// may stack any number of layouts but only one page/index.
+    #[test]
+    fn test_three_routes_one_pattern_errors_even_with_layout() {
+        let (_d, config) = fixture(&[
+            (
+                "users.rs",
+                "define_route!(UsersLayout, path: \"/users\", is_layout: true);",
+            ),
+            (
+                "users/index.rs",
+                "define_route!(UsersIndex, path: \"/users\");",
+            ),
+            (
+                "(shop)/users.rs",
+                "define_route!(UsersHome, path: \"/users\");",
+            ),
+        ]);
+        let err = scan_routes(&config).expect_err("3 routes on one pattern must fail");
+        assert!(err.to_string().contains("/users"));
+    }
+
+    /// Chunk 7.3 acceptance: a `{-$param}.rs` file name maps to an optional
+    /// segment pattern, and the module ident is a first-class valid Rust
+    /// identifier (`optional_<name>`), not a braced literal.
+    #[test]
+    fn test_optional_segment_file_name_maps_to_optional_pattern() {
+        let (_d, config) = fixture(&[(
+            "users/{-$lang}.rs",
+            "define_route!(OptionalLangRoute, path: \"/users/{-$lang}\");",
+        )]);
+        let routes = scan_routes(&config).expect("ok");
+        let r = routes
+            .iter()
+            .find(|r| r.route_id == "OptionalLangRoute")
+            .expect("found");
+        assert_eq!(r.route_pattern, "/users/{-$lang}");
+        assert!(r.has_dynamic_segment);
+        assert_eq!(
+            r.module_name, "users::optional_lang",
+            "module ident is optional_<name>"
+        );
+    }
+
+    /// A malformed optional stem (`{-}` — no `$name`) is left as a literal
+    /// segment, preserving the pre-existing pass-through behavior.
+    #[test]
+    fn test_malformed_optional_stem_stays_literal() {
+        let (_d, config) = fixture(&[("users/{-}.rs", "define_route!(Weird, path: \"/x\");")]);
+        let routes = scan_routes(&config).expect("ok");
+        let r = routes
+            .iter()
+            .find(|r| r.route_id == "Weird")
+            .expect("found");
+        assert_eq!(r.route_pattern, "/users/{-}");
+        assert_eq!(r.module_name, "users::{_}");
     }
 
     #[test]
