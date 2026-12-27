@@ -151,18 +151,20 @@ fn test_get_loader_data_typed_params() {
     handle.update(|state| {
         state.register_loader_factory(
             "user",
-            Arc::new(move |params: &HashMap<String, String>| {
-                let id = params.get("id").cloned().unwrap_or_default();
-                rs_query::Query::new(
-                    rs_query::QueryKey::new("navi_loader")
-                        .with("route", "user")
-                        .with("params", serde_json::json!({"id": id}).to_string()),
-                    move || {
-                        let id = id.clone();
-                        async move { Ok(LoaderOutcome::Data(AnyData::new(User { name: id }))) }
-                    },
-                )
-            }),
+            Arc::new(
+                move |params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    let id = params.get("id").cloned().unwrap_or_default();
+                    rs_query::Query::new(
+                        rs_query::QueryKey::new("navi_loader")
+                            .with("route", "user")
+                            .with("params", serde_json::json!({"id": id}).to_string()),
+                        move || {
+                            let id = id.clone();
+                            async move { Ok(LoaderOutcome::Data(AnyData::new(User { name: id }))) }
+                        },
+                    )
+                },
+            ),
         );
     });
     handle.update(|state| {
@@ -193,7 +195,7 @@ fn test_get_loader_data_unit_params_and_idle_state() {
     handle.update(|state| {
         state.register_loader_factory(
             "home",
-            Arc::new(|_params: &HashMap<String, String>| {
+            Arc::new(|_params: &HashMap<String, String>, _search: &serde_json::Value| {
                 rs_query::Query::new(
                     rs_query::QueryKey::new("navi_loader")
                         .with("route", "home")
@@ -229,12 +231,14 @@ fn test_loader_factory_redirect_and_not_found() {
     handle.update(|state| {
         state.register_loader_factory(
             "user",
-            Arc::new(|_params: &HashMap<String, String>| {
-                rs_query::Query::new(
-                    rs_query::QueryKey::new("navi_loader").with("route", "user"),
-                    || async move { Ok(LoaderOutcome::Redirect(redirect("/about"))) },
-                )
-            }),
+            Arc::new(
+                |_params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    rs_query::Query::new(
+                        rs_query::QueryKey::new("navi_loader").with("route", "user"),
+                        || async move { Ok(LoaderOutcome::Redirect(redirect("/about"))) },
+                    )
+                },
+            ),
         );
     });
     handle.update(|state| {
@@ -247,16 +251,18 @@ fn test_loader_factory_redirect_and_not_found() {
     handle.update(|state| {
         state.register_loader_factory(
             "user",
-            Arc::new(|_params: &HashMap<String, String>| {
-                rs_query::Query::new(
-                    rs_query::QueryKey::new("navi_loader").with("route", "user2"),
-                    || async move {
-                        Ok(LoaderOutcome::NotFound(
-                            not_found().with_data(serde_json::json!({"gone": true})),
-                        ))
-                    },
-                )
-            }),
+            Arc::new(
+                |_params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    rs_query::Query::new(
+                        rs_query::QueryKey::new("navi_loader").with("route", "user2"),
+                        || async move {
+                            Ok(LoaderOutcome::NotFound(
+                                not_found().with_data(serde_json::json!({"gone": true})),
+                            ))
+                        },
+                    )
+                },
+            ),
         );
     });
     handle.update(|state| {
@@ -275,12 +281,14 @@ fn test_loader_factory_error_is_logged_not_fatal() {
     handle.update(|state| {
         state.register_loader_factory(
             "user",
-            Arc::new(|_params: &HashMap<String, String>| {
-                rs_query::Query::new(
-                    rs_query::QueryKey::new("navi_loader").with("route", "user-err"),
-                    || async move { Err(rs_query::QueryError::Network("boom".into())) },
-                )
-            }),
+            Arc::new(
+                |_params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    rs_query::Query::new(
+                        rs_query::QueryKey::new("navi_loader").with("route", "user-err"),
+                        || async move { Err(rs_query::QueryError::Network("boom".into())) },
+                    )
+                },
+            ),
         );
     });
     handle.update(|state| {
@@ -296,18 +304,20 @@ fn test_preload_location_fetches_and_caches() {
     handle.update(|state| {
         state.register_loader_factory(
             "user",
-            Arc::new(move |params: &HashMap<String, String>| {
-                let id = params.get("id").cloned().unwrap_or_default();
-                rs_query::Query::new(
-                    rs_query::QueryKey::new("navi_loader")
-                        .with("route", "user-preload")
-                        .with("params", id.clone()),
-                    move || {
-                        let id = id.clone();
-                        async move { Ok(LoaderOutcome::Data(AnyData::new(id))) }
-                    },
-                )
-            }),
+            Arc::new(
+                move |params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    let id = params.get("id").cloned().unwrap_or_default();
+                    rs_query::Query::new(
+                        rs_query::QueryKey::new("navi_loader")
+                            .with("route", "user-preload")
+                            .with("params", id.clone()),
+                        move || {
+                            let id = id.clone();
+                            async move { Ok(LoaderOutcome::Data(AnyData::new(id))) }
+                        },
+                    )
+                },
+            ),
         );
     });
     let loc = Location::new("/users/77");
@@ -712,20 +722,22 @@ fn test_loader_key_includes_deps_from_search() {
     handle.update(|state| {
         state.register_loader_factory(
             "user",
-            Arc::new(move |params: &HashMap<String, String>| {
-                let id = params.get("id").cloned().unwrap_or_default();
-                rs_query::Query::new(
-                    // Mirrors the router-built key, deps segment included.
-                    rs_query::QueryKey::new("navi_loader")
-                        .with("route", "user")
-                        .with("params", serde_json::json!({"id": id}).to_string())
-                        .with("deps", serde_json::json!({"lang": "en"}).to_string()),
-                    move || {
-                        let id = id.clone();
-                        async move { Ok(LoaderOutcome::Data(AnyData::new(id))) }
-                    },
-                )
-            }),
+            Arc::new(
+                move |params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    let id = params.get("id").cloned().unwrap_or_default();
+                    rs_query::Query::new(
+                        // Mirrors the router-built key, deps segment included.
+                        rs_query::QueryKey::new("navi_loader")
+                            .with("route", "user")
+                            .with("params", serde_json::json!({"id": id}).to_string())
+                            .with("deps", serde_json::json!({"lang": "en"}).to_string()),
+                        move || {
+                            let id = id.clone();
+                            async move { Ok(LoaderOutcome::Data(AnyData::new(id))) }
+                        },
+                    )
+                },
+            ),
         );
     });
     handle.update(|state| {
@@ -837,6 +849,278 @@ fn test_outlet_fuzzy_not_found_mode() {
     drop(built);
 }
 
+// ---------------------------------------------------------------------------
+// Dedicated not-found component rendering (plan Phase 1.7: "Root: always
+// render the root layout's 404 outlet. Fuzzy: render the deepest matched
+// layout's 404 outlet.").
+// ---------------------------------------------------------------------------
+
+/// Flatten a built node tree into its text content so tests can assert which
+/// registered component the outlet actually rendered.
+fn collect_text(node: &Node) -> String {
+    match node {
+        Node::Div(div) => div
+            .children
+            .iter()
+            .map(collect_text)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Node::Text(text) => text.text.clone(),
+        _ => String::new(),
+    }
+}
+
+fn built_outlet_text(handle: &RouterHandle) -> String {
+    navi_core::context::provide(handle.read().window_key, OutletDepth(0));
+    let built = Outlet::new().build();
+    collect_text(&built)
+}
+
+#[test]
+fn test_not_found_mode_fuzzy_renders_closest_scoped_component() {
+    let options = RouterOptions {
+        not_found_mode: NotFoundMode::Fuzzy,
+        ..RouterOptions::default()
+    };
+    let queued = Rc::new(QueuedHost::default());
+    let mut tree = RouteTree::new();
+    tree.add_route(node("home", "/"));
+    tree.add_route(node("users_index", "/users"));
+    let handle = RouterHandle::new_with_options(
+        Location::new("/"),
+        navi_core::WindowKey(41),
+        Arc::new(tree),
+        options,
+        queued.host(),
+    );
+    handle.install_current();
+    navi_core::context::init_window(handle.read().window_key);
+    navi_router::components::outlet::register_route_component("__not_found_users", || {
+        Node::div().child("SCOPED_404_MARKER").build()
+    });
+    navi_router::components::outlet::register_route_component(
+        navi_router::NOT_FOUND_ROOT_ID,
+        || Node::div().child("ROOT_404_MARKER").build(),
+    );
+
+    // `/users/xyz` matches nothing: fuzzy mode renders the closest scoped
+    // dedicated 404 in place, without mutating history.
+    handle.update(|state| {
+        state.navigate(Location::new("/users/xyz"), &NavigateOptions::default());
+    });
+    queued.run_until_parked();
+    // The core contract keeps `current_match` unchanged on an unmatched
+    // navigation (stale home route); the attempt is the render signal.
+    let stale = handle.read().current_match.clone();
+    assert_eq!(
+        stale.map(|(_, node)| node.id.clone()),
+        Some("home".to_string()),
+        "unmatched navigation must not commit a new match"
+    );
+    assert_eq!(handle.read().current_location().pathname, "/");
+    assert!(
+        built_outlet_text(&handle).contains("SCOPED_404_MARKER"),
+        "fuzzy mode must render the closest scoped not-found component"
+    );
+}
+
+#[test]
+fn test_not_found_mode_fuzzy_falls_back_to_root_component() {
+    let options = RouterOptions {
+        not_found_mode: NotFoundMode::Fuzzy,
+        ..RouterOptions::default()
+    };
+    let queued = Rc::new(QueuedHost::default());
+    let mut tree = RouteTree::new();
+    tree.add_route(node("home", "/"));
+    let handle = RouterHandle::new_with_options(
+        Location::new("/"),
+        navi_core::WindowKey(42),
+        Arc::new(tree),
+        options,
+        queued.host(),
+    );
+    handle.install_current();
+    navi_core::context::init_window(handle.read().window_key);
+    // Only the root scope is registered: `/nowhere` has no scoped candidate,
+    // so the probe must fall back to the root dedicated 404.
+    navi_router::components::outlet::register_route_component(
+        navi_router::NOT_FOUND_ROOT_ID,
+        || Node::div().child("ROOT_404_MARKER").build(),
+    );
+
+    handle.update(|state| {
+        state.navigate(Location::new("/nowhere"), &NavigateOptions::default());
+    });
+    queued.run_until_parked();
+    assert!(
+        built_outlet_text(&handle).contains("ROOT_404_MARKER"),
+        "fuzzy mode must fall back to the root not-found component"
+    );
+}
+
+#[test]
+fn test_not_found_mode_root_renders_dedicated_root_component() {
+    let queued = Rc::new(QueuedHost::default());
+    let mut tree = RouteTree::new();
+    tree.add_route(node("home", "/"));
+    let handle = RouterHandle::new(
+        Location::new("/"),
+        navi_core::WindowKey(43),
+        Arc::new(tree),
+        queued.host(),
+    );
+    handle.install_current();
+    navi_core::context::init_window(handle.read().window_key);
+    navi_router::components::outlet::register_route_component(
+        navi_router::NOT_FOUND_ROOT_ID,
+        || Node::div().child("ROOT_404_MARKER").build(),
+    );
+
+    // Root mode keeps the existing `/404` navigation; when that navigation
+    // itself cannot match (no splat in the tree), the outlet renders the
+    // registered root dedicated 404 for the recorded attempt.
+    handle.update(|state| {
+        state.navigate(Location::new("/gone"), &NavigateOptions::default());
+    });
+    queued.run_until_parked();
+    // The unmatched navigation left the stale match and location untouched.
+    let stale = handle.read().current_match.clone();
+    assert_eq!(
+        stale.map(|(_, node)| node.id.clone()),
+        Some("home".to_string())
+    );
+    assert_eq!(handle.read().current_location().pathname, "/");
+    assert!(
+        built_outlet_text(&handle).contains("ROOT_404_MARKER"),
+        "root mode must render the root dedicated not-found component"
+    );
+}
+
+#[test]
+fn test_missing_component_renders_mode_selected_not_found() {
+    let options = RouterOptions {
+        not_found_mode: NotFoundMode::Fuzzy,
+        ..RouterOptions::default()
+    };
+    let queued = Rc::new(QueuedHost::default());
+    let mut tree = RouteTree::new();
+    tree.add_route(node("home", "/"));
+    // A matched layout node with no registered component: the outlet must
+    // render the dedicated 404 selected by the mode.
+    tree.add_route(node("users_layout", "/users"));
+    let handle = RouterHandle::new_with_options(
+        Location::new("/"),
+        navi_core::WindowKey(44),
+        Arc::new(tree),
+        options,
+        queued.host(),
+    );
+    handle.install_current();
+    navi_core::context::init_window(handle.read().window_key);
+    navi_router::components::outlet::register_route_component("__not_found_users", || {
+        Node::div().child("SCOPED_404_MARKER").build()
+    });
+
+    handle.update(|state| {
+        state.navigate(Location::new("/users"), &NavigateOptions::default());
+    });
+    queued.run_until_parked();
+    assert!(handle.read().current_match.is_some());
+    assert!(
+        built_outlet_text(&handle).contains("SCOPED_404_MARKER"),
+        "a matched node without a component must render the mode-selected not-found component"
+    );
+}
+
+#[test]
+fn test_before_load_context_carries_matched_params() {
+    let captured: Arc<Mutex<Option<HashMap<String, String>>>> = Arc::new(Mutex::new(None));
+    let capture = Arc::clone(&captured);
+    let mut tree = setup_tree();
+    let mut guarded = node("param_guarded", "/users/$id");
+    guarded.before_load = Some(Arc::new(move |ctx| {
+        let capture = Arc::clone(&capture);
+        Box::pin(async move {
+            *capture.lock().expect("capture lock") = Some(ctx.params);
+            navi_router::route_tree::BeforeLoadResult::Ok
+        })
+    }));
+    tree.add_route(guarded);
+    let (queued, handle) = setup_with(tree);
+    handle.update(|state| {
+        state.navigate(Location::new("/users/42"), &NavigateOptions::default());
+    });
+    assert_eq!(handle.read().current_location().pathname, "/");
+    queued.run_until_parked();
+    assert_eq!(handle.read().current_location().pathname, "/users/42");
+    let got = captured.lock().expect("capture lock").clone();
+    assert_eq!(
+        got,
+        Some(HashMap::from([("id".to_string(), "42".to_string())])),
+        "BeforeLoadContext must carry the matched route params"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// loaderDeps through `define_route!` (plan Phase 1.4: loaders must re-run
+// when tracked search params change, and the typed accessors must read the
+// same cache key the spawn path writes).
+// ---------------------------------------------------------------------------
+
+static POSTS_LOADS: AtomicUsize = AtomicUsize::new(0);
+
+navi_macros::define_route!(
+    PagedPostsRoute,
+    path: "/posts",
+    data: String,
+    loader_deps: |search: &serde_json::Value| serde_json::json!({"page": search.get("page")}),
+    loader: |(): ()| async move {
+        POSTS_LOADS.fetch_add(1, Ordering::SeqCst);
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>("posts-payload".to_string())
+    },
+);
+
+#[test]
+fn test_define_route_loader_deps_key_and_rerun() {
+    let tree = RouteTree::from_nodes([PagedPostsRoute::build_node()]);
+    let (queued, handle) = setup_with(tree);
+    // `register()` takes the handle's write lock itself; it must run
+    // outside `handle.update` (parking_lot locks are not reentrant).
+    PagedPostsRoute::register();
+
+    handle.update(|state| {
+        state.navigate(Location::new("/posts?page=1"), &NavigateOptions::default());
+    });
+    queued.run_until_parked();
+    // The macro-generated factory must store data under the deps key the
+    // typed accessor builds — otherwise `get_loader_data` silently misses.
+    let data = handle.read().get_loader_data::<PagedPostsRoute>();
+    assert_eq!(
+        data.as_deref(),
+        Some("posts-payload"),
+        "define_route! + loader_deps must agree on the loader cache key"
+    );
+    assert_eq!(POSTS_LOADS.load(Ordering::SeqCst), 1);
+
+    // A tracked search change produces a new deps key and re-runs the loader.
+    handle.update(|state| {
+        state.navigate(Location::new("/posts?page=2"), &NavigateOptions::default());
+    });
+    queued.run_until_parked();
+    let data = handle.read().get_loader_data::<PagedPostsRoute>();
+    assert_eq!(
+        data.as_deref(),
+        Some("posts-payload"),
+        "the re-run loader must store data under the new deps key"
+    );
+    assert_eq!(
+        POSTS_LOADS.load(Ordering::SeqCst),
+        2,
+        "changing a tracked search param must re-run the loader"
+    );
+}
+
 #[test]
 fn test_provider_without_snapshot_warns_and_builds() {
     let queued = Rc::new(QueuedHost::default());
@@ -920,30 +1204,36 @@ fn test_preload_ignores_redirect_notfound_and_errors() {
     handle.update(|state| {
         state.register_loader_factory(
             "user",
-            Arc::new(|_params: &HashMap<String, String>| {
-                rs_query::Query::new(
-                    rs_query::QueryKey::new("navi_loader").with("route", "pre-redirect"),
-                    || async move { Ok(LoaderOutcome::Redirect(redirect("/about"))) },
-                )
-            }),
+            Arc::new(
+                |_params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    rs_query::Query::new(
+                        rs_query::QueryKey::new("navi_loader").with("route", "pre-redirect"),
+                        || async move { Ok(LoaderOutcome::Redirect(redirect("/about"))) },
+                    )
+                },
+            ),
         );
         state.register_loader_factory(
             "about",
-            Arc::new(|_params: &HashMap<String, String>| {
-                rs_query::Query::new(
-                    rs_query::QueryKey::new("navi_loader").with("route", "pre-notfound"),
-                    || async move { Ok(LoaderOutcome::NotFound(not_found())) },
-                )
-            }),
+            Arc::new(
+                |_params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    rs_query::Query::new(
+                        rs_query::QueryKey::new("navi_loader").with("route", "pre-notfound"),
+                        || async move { Ok(LoaderOutcome::NotFound(not_found())) },
+                    )
+                },
+            ),
         );
         state.register_loader_factory(
             "home",
-            Arc::new(|_params: &HashMap<String, String>| {
-                rs_query::Query::new(
-                    rs_query::QueryKey::new("navi_loader").with("route", "pre-error"),
-                    || async move { Err(rs_query::QueryError::Network("down".into())) },
-                )
-            }),
+            Arc::new(
+                |_params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    rs_query::Query::new(
+                        rs_query::QueryKey::new("navi_loader").with("route", "pre-error"),
+                        || async move { Err(rs_query::QueryError::Network("down".into())) },
+                    )
+                },
+            ),
         );
     });
     for path in ["/users/1", "/about", "/"] {
