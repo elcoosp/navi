@@ -334,6 +334,12 @@ pub struct RouterState {
     pub query_client: QueryClient,
     loader_factories: FxHashMap<String, LoaderFactory>,
     context_cache: FxHashMap<String, serde_json::Value>,
+    /// Per-route loader status for the devtools Routes tab badge
+    /// (docs/feature-parity.md §5.1). The adapter records every loader
+    /// lifecycle transition it drives — navigation spawn, preload, data
+    /// landing, redirect/not-found resolution, failure — read through
+    /// [`RouterState::loader_status_for_route`].
+    loader_states: FxHashMap<String, LoaderState>,
     /// Framework-agnostic host seam (repaint + UI-thread spawn).
     pub host: RouterHost,
     /// Opaque window identity for `navi-core`'s context tree.
@@ -574,6 +580,7 @@ impl RouterState {
             query_client: QueryClient::new(),
             loader_factories: FxHashMap::default(),
             context_cache: FxHashMap::default(),
+            loader_states: FxHashMap::default(),
             host,
             window_key,
             root_view: None,
@@ -804,6 +811,10 @@ impl RouterState {
             match effect {
                 NavigationEffect::SpawnLoader { route_id, params } => {
                     if let Some(factory) = self.loader_factories.get(&route_id) {
+                        // Devtools §5.1 badge: the loader is in flight from
+                        // spawn time, before the queued future ever runs.
+                        self.loader_states
+                            .insert(route_id.clone(), LoaderState::Loading);
                         // The factory derives the cache key (loaderDeps
                         // segment included) from the just-committed search,
                         // matching what the typed accessors will build.
@@ -814,6 +825,7 @@ impl RouterState {
                         let fetch_fn = query.fetch_fn.clone();
                         let query_options = query.options.clone();
                         let handle = current_handle_of(self);
+                        let badge_route_id = route_id.clone();
 
                         // The fetch future is pushed before the show timer
                         // (armed in `suspense_loader_started`), so under the
@@ -830,9 +842,21 @@ impl RouterState {
                                 Ok(outcome) => match outcome {
                                     LoaderOutcome::Data(data) => {
                                         client.set_query_data(&key, data, query_options.clone());
+                                        handle.update(|state| {
+                                            state
+                                                .loader_states
+                                                .insert(badge_route_id.clone(), LoaderState::Ready);
+                                        });
                                         handle.refresh();
                                     }
                                     LoaderOutcome::Redirect(redirect) => {
+                                        // The loader resolved to a redirect:
+                                        // the route's run finished cleanly.
+                                        handle.update(|state| {
+                                            state
+                                                .loader_states
+                                                .insert(badge_route_id.clone(), LoaderState::Ready);
+                                        });
                                         let nav = crate::Navigator::from_handle(&handle);
                                         nav.push_location(Location::new(&redirect.to));
                                     }
@@ -843,6 +867,9 @@ impl RouterState {
                                         let mut navigate_not_found = false;
                                         handle.update(|state| {
                                             state.not_found_data = not_found.data;
+                                            state
+                                                .loader_states
+                                                .insert(badge_route_id.clone(), LoaderState::Ready);
                                             navigate_not_found =
                                                 state.current_location().pathname != NOT_FOUND_PATH;
                                         });
@@ -854,7 +881,16 @@ impl RouterState {
                                     }
                                 },
                                 Err(e) => {
-                                    log::error!("Loader error for {route_id}: {e:?}");
+                                    // Devtools §5.1 badge: surface the failure
+                                    // per route instead of only logging it.
+                                    let message = e.to_string();
+                                    log::error!("Loader error for {route_id}: {message}");
+                                    handle.update(|state| {
+                                        state.loader_states.insert(
+                                            badge_route_id.clone(),
+                                            LoaderState::Error(message),
+                                        );
+                                    });
                                     handle.refresh();
                                 }
                             }
@@ -1002,15 +1038,39 @@ impl RouterState {
             let fetch_fn = query.fetch_fn.clone();
             let options = query.options.clone();
             let node_id = node.id.clone();
+            // Devtools §5.1 badge: a preload puts the route's loader in
+            // flight exactly like a navigation loader does.
+            self.loader_states
+                .insert(node_id.clone(), LoaderState::Loading);
+            let handle = current_handle_of(self);
             // Preloads fire and forget on the quoin runtime seam.
             self.host.spawn(Box::pin(async move {
                 match (fetch_fn)().await {
                     Ok(LoaderOutcome::Data(data)) => {
                         client.set_query_data(&key, data, options);
+                        handle.update(|state| {
+                            state
+                                .loader_states
+                                .insert(node_id.clone(), LoaderState::Ready);
+                        });
                     }
-                    Ok(LoaderOutcome::Redirect(_) | LoaderOutcome::NotFound(_)) => {}
+                    Ok(LoaderOutcome::Redirect(_) | LoaderOutcome::NotFound(_)) => {
+                        // Fire-and-forget: the outcome is not acted on, but
+                        // the loader run itself resolved.
+                        handle.update(|state| {
+                            state
+                                .loader_states
+                                .insert(node_id.clone(), LoaderState::Ready);
+                        });
+                    }
                     Err(e) => {
-                        log::error!("Preload error for {node_id}: {e}");
+                        let message = e.to_string();
+                        log::error!("Preload error for {node_id}: {message}");
+                        handle.update(|state| {
+                            state
+                                .loader_states
+                                .insert(node_id.clone(), LoaderState::Error(message));
+                        });
                     }
                 }
             }));
@@ -1183,6 +1243,23 @@ impl RouterState {
         } else {
             LoaderState::Idle
         }
+    }
+
+    /// Per-route loader status for the devtools Routes tab badge
+    /// (docs/feature-parity.md §5.1): `Idle` until a loader ran, `Loading`
+    /// while a navigation or preload loader is in flight, `Ready` once data
+    /// landed (or the run resolved through redirect/not-found), and `Error`
+    /// carrying the query error message when the last run failed.
+    ///
+    /// Unlike [`RouterState::get_loader_state`] this works for any route id
+    /// (including non-active routes and layout routes) because the adapter
+    /// records transitions instead of deriving them from typed cache keys.
+    #[must_use]
+    pub fn loader_status_for_route(&self, route_id: &str) -> LoaderState {
+        self.loader_states
+            .get(route_id)
+            .cloned()
+            .unwrap_or(LoaderState::Idle)
     }
 
     #[must_use]
