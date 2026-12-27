@@ -48,8 +48,6 @@ pub mod shell;
 ))]
 pub use shell::NaviDemo;
 
-use std::collections::HashMap;
-
 use navi_router::{Navigator, RouterHandle};
 
 /// Backend the shell was compiled for (surfaced in the demo header).
@@ -232,8 +230,3 @@ pub fn build_route_tree() -> navi_router::RouteTree {
 pub fn register_routes() {
     route_tree::register_routes();
 }
-
-/// Unused-params-map silencer shared by route modules that don't consume
-/// the raw `HashMap` form of their params.
-#[allow(unused)]
-pub fn _unused_params_map(_: &HashMap<String, String>) {}
