@@ -22,6 +22,11 @@ pub mod route_tree {
 // Re-export commonly used items at crate root too
 pub use navi_router_core::route_tree::{BeforeLoadContext, BeforeLoadResult, RouteContextArgs};
 
+// Dedicated not-found component registry scheme (see `NotFoundMode`):
+// the codegen generator registers `$.rs` components under these ids and the
+// outlet probes them when a not-found state must render.
+pub use navi_router_core::{NOT_FOUND_ROOT_ID, not_found_probe_ids, not_found_registry_id};
+
 // quoin re-exports: the framework-agnostic runtime seam navi builds on.
 pub use quoin_core::sleep;
 
