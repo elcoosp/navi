@@ -955,7 +955,6 @@ fn render_routes_tab(me: &SharedModel, inputs: &dyn InputValues) -> Node {
 }
 
 /// Renders one routes-tree row (and its children when expanded).
-#[allow(clippy::too_many_arguments)]
 fn render_node(
     id: &str,
     depth: usize,
@@ -1472,7 +1471,6 @@ fn render_timeline_tab(me: &SharedModel, inputs: &dyn InputValues) -> Node {
 }
 
 /// One timeline row: timestamp, badge, delta, highlighted text, actions.
-#[allow(clippy::too_many_arguments)]
 fn render_timeline_row(
     ix: usize,
     displays: &[EventDisplay],
