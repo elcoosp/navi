@@ -82,6 +82,37 @@ fn test_router_core_effects_via_reexports() {
     assert_eq!(core.route_tree().len(), 1);
 }
 
+/// Chunk 7.3 acceptance (`feature-parity-detailed-plan.md`, Task 7.3): an
+/// optional-segment route — the pattern the codegen now emits for
+/// `{-$param}.rs` files — is navigable with the segment and captures the
+/// param; without the segment it is not matched (the core pins this in
+/// `test_opt_skip`), so `RouterCore` reports `NotFound`.
+#[test]
+fn test_optional_segment_navigation_end_to_end() {
+    let mut tree = RouteTree::new();
+    tree.add_route(node("users_optional", "/users/{-$id}"));
+    let mut core =
+        navi_router::RouterCore::new(Location::new("/"), std::sync::Arc::new(tree.clone()));
+
+    let effects = core.navigate(Location::new("/users/42"), &NavigateOptions::default());
+    assert!(matches!(effects[0], NavigationEffect::NotifyListeners));
+    let (params, matched) = core.current_match_ref().expect("matched with segment");
+    assert_eq!(matched.id, "users_optional");
+    assert_eq!(params.get("id").map(String::as_str), Some("42"));
+
+    let before = core.current_match_ref().map(|(_, node)| node.id.clone());
+    let effects = core.navigate(Location::new("/users"), &NavigateOptions::default());
+    assert!(
+        matches!(effects[0], NavigationEffect::NotFound { .. }),
+        "bare path is not matched by an optional-only tree"
+    );
+    assert_eq!(
+        core.current_match_ref().map(|(_, node)| node.id.clone()),
+        before,
+        "current_match is unchanged after a NotFound navigation"
+    );
+}
+
 #[test]
 fn test_validate_search_reexported() {
     use navi_router::{ValidateSearch, ValidationError, ValidationResult};
