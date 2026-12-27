@@ -7,11 +7,13 @@ edition = "2024"
 [dev-dependencies]
 # Headless integration tests: the router seam runs on a queued test host,
 # so no GUI framework or async runtime is needed — only `futures` for
-# `block_on`.
+# `block_on`. `quoin-core` provides the portable `sleep` timer seam the
+# suspense-timing loaders await.
 navi-router = { path = "../navi-router" }
 navi-router-core = { path = "../navi-router-core" }
 navi-core = { path = "../navi-core" }
 navi-macros = { path = "../navi-macros" }
+quoin-core = { workspace = true }
 quoin-ui = { workspace = true }
 rs-query = { workspace = true }
 serde = { version = "1.0", features = ["derive"] }
