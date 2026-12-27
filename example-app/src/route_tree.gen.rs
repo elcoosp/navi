@@ -12,6 +12,7 @@
 #[path = "routes/awaited.rs"] pub mod awaited;
 #[path = "routes/blocking.rs"] pub mod blocking;
 #[path = "routes/context.rs"] pub mod context;
+#[path = "routes/dashboard/$.rs"] pub mod dashboard_splat;
 #[path = "routes/dashboard/analytics.rs"] pub mod dashboard_analytics;
 #[path = "routes/dashboard/index.rs"] pub mod dashboard_index;
 #[path = "routes/dashboard/mod.rs"] pub mod dashboard;
@@ -21,6 +22,7 @@
 #[path = "routes/lifecycle.rs"] pub mod lifecycle;
 #[path = "routes/login.rs"] pub mod login;
 #[path = "routes/meta.rs"] pub mod meta;
+#[path = "routes/posts.rs"] pub mod posts;
 #[path = "routes/scroll.rs"] pub mod scroll;
 #[path = "routes/settings.rs"] pub mod settings;
 #[path = "routes/users/$.rs"] pub mod users_splat;
@@ -98,6 +100,12 @@ let mut tree = navi_router::RouteTree::new();
     }
 
     {
+        let mut node = posts::PostsRoute::build_node();
+        node.parent = Some("RootRoute".into());
+        tree.add_route(node);
+    }
+
+    {
         let mut node = scroll::ScrollRoute::build_node();
         node.parent = Some("RootRoute".into());
         tree.add_route(node);
@@ -136,6 +144,12 @@ let mut tree = navi_router::RouteTree::new();
     {
         let mut node = admin::AdminRoute::build_node();
         node.parent = Some("RootRoute".into());
+        tree.add_route(node);
+    }
+
+    {
+        let mut node = dashboard_splat::DashboardNotFoundRoute::build_node();
+        node.parent = Some("DashboardRoute".into());
         tree.add_route(node);
     }
 
@@ -233,6 +247,7 @@ let mut tree = navi_router::RouteTree::new();
 /// Register all route components and loaders.
 pub fn register_routes() {
 splat::GlobalNotFoundRoute::register();
+splat::GlobalNotFoundRoute::register_not_found_component(navi_router::NOT_FOUND_ROOT_ID);
 _root::RootRoute::register();
 about::AboutRoute::register();
 awaited::AwaitedDemoRoute::register();
@@ -242,6 +257,7 @@ index::IndexRoute::register();
 lifecycle::LifecycleRoute::register();
 login::LoginRoute::register();
 meta::MetaDemoRoute::register();
+posts::PostsRoute::register();
 scroll::ScrollRoute::register();
 settings::SettingsRoute::register();
 marketing_pricing::MarketingPricingRoute::register();
@@ -249,12 +265,16 @@ _auth::AuthLayoutRoute::register();
 _auth_profile::ProfileRoute::register();
 admin_dashboard::AdminDashboardRoute::register();
 admin::AdminRoute::register();
+dashboard_splat::DashboardNotFoundRoute::register();
+dashboard_splat::DashboardNotFoundRoute::register_not_found_component("__not_found_dashboard");
 dashboard_analytics::DashboardAnalyticsRoute::register();
 dashboard_index::DashboardIndexRoute::register();
 dashboard::DashboardRoute::register();
 dashboard_settings::DashboardSettingsRoute::register();
 docs_splat::DocsRoute::register();
+docs_splat::DocsRoute::register_not_found_component("__not_found_docs");
 users_splat::UsersNotFoundRoute::register();
+users_splat::UsersNotFoundRoute::register_not_found_component("__not_found_users");
 users_param_id::UsersParamIdRoute::register();
 users_index::UsersIndexRoute::register();
 users_optional_id::OptionalUserRoute::register();
