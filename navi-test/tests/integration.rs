@@ -289,6 +289,19 @@ impl QueuedHost {
             }
         }
     }
+
+    /// Pops and runs a single queued future (test pacing for timer-ordered
+    /// scenarios). Returns `false` when the queue was empty.
+    fn run_next(&self) -> bool {
+        let next = self.queue.lock().expect("queue").pop();
+        match next {
+            Some(future) => {
+                block_on(future);
+                true
+            }
+            None => false,
+        }
+    }
 }
 
 fn setup_router() -> (Rc<QueuedHost>, RouterHandle) {
@@ -748,4 +761,307 @@ fn test_scroll_positions_store() {
     let b = canonical_search_key(&serde_json::json!({"b": "2", "a": "1"}));
     assert_eq!(a, b);
     assert_eq!(a, "a=1&b=2");
+}
+
+// ---------------------------------------------------------------------------
+// Lifecycle hooks (`on_enter` / `on_leave`) — docs/feature-parity.md §1.3.
+//
+// Acceptance criterion pinned from the plan: "Call `on_leave` for each route
+// in the *previous* match that is not in the *next* match (set difference on
+// route IDs), then call `on_enter` for each newly entered route, after
+// navigation commits." Leave fires leaf→root (unmount order), enter fires
+// root→leaf (mount order).
+// ---------------------------------------------------------------------------
+
+/// Shared hook log: route IDs appended by fired hooks.
+type HookLog = Arc<Mutex<Vec<String>>>;
+
+/// A route node whose lifecycle hooks append their id to the given logs.
+fn hook_node(id: &str, pat: &str, entered: &HookLog, left: &HookLog) -> RouteNode {
+    let mut n = node(id, pat);
+    let entered_clone = Arc::clone(entered);
+    let id_for_enter = id.to_string();
+    n.on_enter = Some(Arc::new(move |_loc: &Location| {
+        entered_clone
+            .lock()
+            .expect("hook log")
+            .push(id_for_enter.clone());
+    }));
+    let left_clone = Arc::clone(left);
+    let id_for_leave = id.to_string();
+    n.on_leave = Some(Arc::new(move |_loc: &Location| {
+        left_clone
+            .lock()
+            .expect("hook log")
+            .push(id_for_leave.clone());
+    }));
+    n
+}
+
+/// Headless router over a custom tree (mirrors `setup_router`).
+fn setup_with_routes(routes: Vec<RouteNode>) -> (Rc<QueuedHost>, RouterHandle) {
+    let queued = Rc::new(QueuedHost::default());
+    let mut tree = RouteTree::new();
+    for route in routes {
+        tree.add_route(route);
+    }
+    let handle = RouterHandle::new(
+        Location::new("/"),
+        navi_core::WindowKey(1),
+        Arc::new(tree),
+        queued.host(),
+    );
+    handle.install_current();
+    (queued, handle)
+}
+
+fn log_ids(log: &HookLog) -> Vec<String> {
+    std::mem::take(&mut log.lock().expect("hook log"))
+}
+
+#[test]
+fn test_lifecycle_hooks_fire_on_commit() {
+    let entered: HookLog = Arc::new(Mutex::new(Vec::new()));
+    let left: HookLog = Arc::new(Mutex::new(Vec::new()));
+    let mut dashboard = hook_node("dashboard", "/admin/dashboard", &entered, &left);
+    dashboard.parent = Some("admin".into());
+    let (queued, handle) = setup_with_routes(vec![
+        hook_node("home", "/", &entered, &left),
+        hook_node("admin", "/admin", &entered, &left),
+        dashboard,
+        hook_node("about", "/about", &entered, &left),
+    ]);
+
+    // Navigate into a nested route: the layout and the leaf both enter,
+    // root→leaf; the initially-matched home route is left.
+    handle.update(|state| {
+        state.navigate(
+            Location::new("/admin/dashboard"),
+            &NavigateOptions::default(),
+        );
+    });
+    assert_eq!(log_ids(&entered), vec!["admin", "dashboard"]);
+    assert_eq!(log_ids(&left), vec!["home"]);
+
+    // Navigate away: leaf→root leave, single enter for the target.
+    handle.update(|state| {
+        state.navigate(Location::new("/about"), &NavigateOptions::default());
+    });
+    assert_eq!(log_ids(&left), vec!["dashboard", "admin"]);
+    assert_eq!(log_ids(&entered), vec!["about"]);
+    queued.run_until_parked();
+}
+
+#[test]
+fn test_lifecycle_hooks_set_difference_on_stayed_layout() {
+    let entered: HookLog = Arc::new(Mutex::new(Vec::new()));
+    let left: HookLog = Arc::new(Mutex::new(Vec::new()));
+    let mut dashboard = hook_node("dashboard", "/admin/dashboard", &entered, &left);
+    dashboard.parent = Some("admin".into());
+    let (queued, handle) = setup_with_routes(vec![
+        hook_node("home", "/", &entered, &left),
+        hook_node("admin", "/admin", &entered, &left),
+        dashboard,
+    ]);
+
+    // Entering the layout itself, then stepping deeper: the layout's hooks
+    // must not re-fire (it stayed matched) — only the leaf enters.
+    handle.update(|state| {
+        state.navigate(Location::new("/admin"), &NavigateOptions::default());
+    });
+    assert_eq!(log_ids(&entered), vec!["admin"]);
+    assert_eq!(log_ids(&left), vec!["home"]);
+    handle.update(|state| {
+        state.navigate(
+            Location::new("/admin/dashboard"),
+            &NavigateOptions::default(),
+        );
+    });
+    assert_eq!(log_ids(&entered), vec!["dashboard"]);
+    assert_eq!(log_ids(&left), Vec::<String>::new());
+
+    // Stepping back up: only the leaf is left; the layout stays.
+    handle.update(|state| {
+        state.navigate(Location::new("/admin"), &NavigateOptions::default());
+    });
+    assert_eq!(log_ids(&left), vec!["dashboard"]);
+    assert_eq!(log_ids(&entered), Vec::<String>::new());
+    queued.run_until_parked();
+}
+
+#[test]
+fn test_lifecycle_hooks_fire_after_before_load() {
+    let entered: HookLog = Arc::new(Mutex::new(Vec::new()));
+    let left: HookLog = Arc::new(Mutex::new(Vec::new()));
+    let mut secure = hook_node("secure", "/secure", &entered, &left);
+    secure.before_load = Some(Arc::new(|_ctx| {
+        Box::pin(async move { crate::route_tree::BeforeLoadResult::Ok })
+            as futures::future::BoxFuture<'static, navi_router::route_tree::BeforeLoadResult>
+    }));
+    let (queued, handle) = setup_with_routes(vec![hook_node("home", "/", &entered, &left), secure]);
+
+    // The commit happens in a spawned continuation (before_load path);
+    // hooks must fire after that continuation commits the navigation.
+    handle.update(|state| {
+        state.navigate(Location::new("/secure"), &NavigateOptions::default());
+    });
+    assert!(
+        log_ids(&entered).is_empty(),
+        "hooks must not fire before the before_load continuation commits"
+    );
+    queued.run_until_parked();
+    assert_eq!(handle.read().current_location().pathname, "/secure");
+    assert_eq!(log_ids(&entered), vec!["secure"]);
+}
+
+#[test]
+fn test_lifecycle_hooks_fire_on_history_back() {
+    let entered: HookLog = Arc::new(Mutex::new(Vec::new()));
+    let left: HookLog = Arc::new(Mutex::new(Vec::new()));
+    let (queued, handle) = setup_with_routes(vec![
+        hook_node("home", "/", &entered, &left),
+        hook_node("about", "/about", &entered, &left),
+    ]);
+
+    handle.update(|state| {
+        state.navigate(Location::new("/about"), &NavigateOptions::default());
+    });
+    log_ids(&entered);
+    log_ids(&left);
+    handle.update(|state| {
+        state.back();
+    });
+    assert_eq!(log_ids(&left), vec!["about"]);
+    assert_eq!(log_ids(&entered), vec!["home"]);
+    queued.run_until_parked();
+}
+
+#[test]
+fn test_lifecycle_hooks_skip_aborted_navigation() {
+    let entered: HookLog = Arc::new(Mutex::new(Vec::new()));
+    let left: HookLog = Arc::new(Mutex::new(Vec::new()));
+    let (queued, handle) = setup_with_routes(vec![
+        hook_node("home", "/", &entered, &left),
+        hook_node("about", "/about", &entered, &left),
+    ]);
+    handle.update(|state| {
+        state.add_blocker(Blocker::new_sync(|_, _| true));
+    });
+
+    // A denied navigation never commits: no lifecycle transition may fire.
+    handle.update(|state| {
+        state.navigate(Location::new("/about"), &NavigateOptions::default());
+    });
+    queued.run_until_parked();
+    assert_eq!(log_ids(&entered), Vec::<String>::new());
+    assert_eq!(log_ids(&left), Vec::<String>::new());
+    assert_eq!(handle.read().current_location().pathname, "/");
+}
+
+// ---------------------------------------------------------------------------
+// Suspense timing (defaultPendingMs / defaultPendingMinMs) —
+// docs/feature-parity.md §1.6, Chunk 2 Task 2.3: "Modify SuspenseBoundary to
+// read these values ... implement the timing logic (show fallback only after
+// pending_ms has elapsed, and keep it visible for at least pending_min_ms)."
+//
+// The queued host pops futures LIFO: the show timer is armed after the
+// fetch future is pushed, so explicit `run_next` steps observe the gate in
+// exact phases (show while pending → hold after resolve → hide).
+// ---------------------------------------------------------------------------
+
+/// A navigation loader that resolves after `ms` of wall-clock time.
+fn slow_loader(tag: &str, ms: u64) -> rs_query::Query<LoaderOutcome<AnyData>> {
+    let key = rs_query::QueryKey::new("suspense").with(tag, "1");
+    rs_query::Query::new(key, move || async move {
+        quoin_core::sleep(std::time::Duration::from_millis(ms)).await;
+        Ok(LoaderOutcome::Data(AnyData::new("payload".to_string())))
+    })
+}
+
+/// A navigation loader that resolves immediately.
+fn fast_loader(tag: &str) -> rs_query::Query<LoaderOutcome<AnyData>> {
+    let key = rs_query::QueryKey::new("suspense").with(tag, "1");
+    rs_query::Query::new(key, || async move {
+        Ok(LoaderOutcome::Data(AnyData::new("payload".to_string())))
+    })
+}
+
+#[test]
+fn test_suspense_fallback_skipped_when_loader_beats_pending_ms() {
+    let (queued, handle) = setup_router();
+    handle.update(|state| {
+        state.default_pending_ms = 30;
+        state.default_pending_min_ms = 0;
+        state.register_loader_factory("user", Arc::new(|_, _| fast_loader("user")));
+    });
+    handle.update(|state| {
+        state.navigate(Location::new("/users/42"), &NavigateOptions::default());
+    });
+    queued.run_until_parked();
+    assert!(
+        !handle.read().suspense_fallback_visible(),
+        "a loader resolving before pending_ms must not flash the fallback"
+    );
+}
+
+#[test]
+fn test_suspense_fallback_shows_after_pending_ms_and_holds_min() {
+    let (queued, handle) = setup_router();
+    handle.update(|state| {
+        state.default_pending_ms = 10;
+        state.default_pending_min_ms = 500;
+        state.register_loader_factory("user", Arc::new(|_, _| slow_loader("user", 100)));
+    });
+    handle.update(|state| {
+        state.navigate(Location::new("/users/42"), &NavigateOptions::default());
+    });
+
+    // The show timer fires while the loader is still pending: fallback on.
+    assert!(queued.run_next(), "show timer expected first (LIFO)");
+    assert!(
+        handle.read().suspense_fallback_visible(),
+        "fallback must show after pending_ms while the loader is pending"
+    );
+
+    // The loader resolves: the fallback holds for pending_min_ms.
+    assert!(queued.run_next(), "loader future expected next");
+    assert!(
+        handle.read().suspense_fallback_visible(),
+        "fallback must stay visible for at least pending_min_ms"
+    );
+
+    // The hold elapses: fallback hides and the queue is empty.
+    assert!(queued.run_next(), "hold timer expected");
+    assert!(!handle.read().suspense_fallback_visible());
+    assert!(!queued.run_next(), "no leftover suspense tasks");
+}
+
+#[test]
+fn test_suspense_fallback_hides_immediately_without_min() {
+    let (queued, handle) = setup_router();
+    handle.update(|state| {
+        state.default_pending_ms = 10;
+        state.default_pending_min_ms = 0;
+        state.register_loader_factory("user", Arc::new(|_, _| slow_loader("user", 60)));
+    });
+    handle.update(|state| {
+        state.navigate(Location::new("/users/42"), &NavigateOptions::default());
+    });
+
+    assert!(queued.run_next(), "show timer expected first");
+    assert!(handle.read().suspense_fallback_visible());
+    assert!(queued.run_next(), "loader future expected next");
+    assert!(
+        !handle.read().suspense_fallback_visible(),
+        "with pending_min_ms = 0 the fallback hides as soon as the loader resolves"
+    );
+    assert!(!queued.run_next());
+}
+
+#[test]
+fn test_suspense_boundary_builds_without_router() {
+    // The boundary must render its outlet path (not panic) when no router
+    // is installed.
+    let node = SuspenseBoundary::new(|| Node::div().build()).build();
+    assert!(matches!(node, Node::Div(_)));
 }
