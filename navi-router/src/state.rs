@@ -162,8 +162,15 @@ impl<T: PartialEq> PartialEq for LoaderOutcome<T> {
     }
 }
 
-type LoaderFactory =
-    Arc<dyn Fn(&HashMap<String, String>) -> Query<LoaderOutcome<AnyData>> + Send + Sync>;
+/// Loader factory seam. Receives the matched params and the navigation's
+/// search value so the factory can derive the full cache key — the
+/// `loaderDeps` segment included — that [`RouterState::get_loader_data`]
+/// and [`RouterState::get_loader_state`] read back.
+type LoaderFactory = Arc<
+    dyn Fn(&HashMap<String, String>, &serde_json::Value) -> Query<LoaderOutcome<AnyData>>
+        + Send
+        + Sync,
+>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum LoaderState {
@@ -173,9 +180,12 @@ pub enum LoaderState {
     Error(String),
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotFoundMode {
+    /// Always render the global dedicated 404 component.
     Root,
+    /// Render the deepest path-scoped dedicated 404 component, falling back
+    /// to the global one.
     Fuzzy,
 }
 
@@ -332,6 +342,10 @@ pub struct RouterState {
     pub root_view: Option<u64>,
     pub not_found_mode: NotFoundMode,
     pub not_found_data: Option<serde_json::Value>,
+    /// Pathname of the most recent unmatched navigation attempt. Fuzzy
+    /// not-found rendering probes it for the closest dedicated 404 scope;
+    /// cleared whenever a navigation or traversal commits a match.
+    pub not_found_attempt: Option<String>,
     pub default_pending_ms: u64,
     pub default_pending_min_ms: u64,
     /// Guards against infinite not-found recursion (see
@@ -552,6 +566,7 @@ impl RouterState {
             root_view: None,
             not_found_mode: options.not_found_mode,
             not_found_data: None,
+            not_found_attempt: None,
             default_pending_ms: options.default_pending_ms,
             default_pending_min_ms: options.default_pending_min_ms,
             navigating_not_found: false,
@@ -664,7 +679,7 @@ impl RouterState {
         // Single match: the node is `Arc`-shared with the tree, no deep clone.
         let matched: Option<(HashMap<String, String>, Arc<RouteNode>)> =
             self.route_tree.match_path(&loc.pathname);
-        let Some((_params, matched_node)) = matched.clone() else {
+        let Some((matched_params, matched_node)) = matched.clone() else {
             // No match -> not found. Keep the core's effect payload in sync
             // with the state-level `not_found_data`.
             self.core.not_found_data = self.not_found_data.clone();
@@ -696,7 +711,7 @@ impl RouterState {
             self.host.spawn(Box::pin(async move {
                 for before_load in before_load_fns {
                     let ctx = crate::route_tree::BeforeLoadContext {
-                        params: HashMap::new(),
+                        params: matched_params.clone(),
                         search: loc_clone.search.clone(),
                         location: loc_clone.clone(),
                     };
@@ -752,7 +767,11 @@ impl RouterState {
             match effect {
                 NavigationEffect::SpawnLoader { route_id, params } => {
                     if let Some(factory) = self.loader_factories.get(&route_id) {
-                        let query = factory(&params);
+                        // The factory derives the cache key (loaderDeps
+                        // segment included) from the just-committed search,
+                        // matching what the typed accessors will build.
+                        let search = self.core.history().current_ref().search.clone();
+                        let query = factory(&params, &search);
                         let key = query.key.clone();
                         let client = self.query_client.clone();
                         let fetch_fn = query.fetch_fn.clone();
@@ -807,19 +826,40 @@ impl RouterState {
                     );
                     return;
                 }
-                NavigationEffect::NotFound { data } => {
+                NavigationEffect::NotFound { data, attempted } => {
                     self.not_found_data = data;
-                    // Direct call (no nested update) and a recursion guard
-                    // for trees without a dedicated `/404` route: that
-                    // navigation itself produces another NotFound effect.
-                    if !self.navigating_not_found {
-                        self.navigating_not_found = true;
-                        self.navigate(Location::new(NOT_FOUND_PATH), &NavigateOptions::default());
-                        self.navigating_not_found = false;
+                    // Record the unmatched attempt so the outlet renders the
+                    // mode-selected dedicated 404 instead of the stale
+                    // previous route (`current_match` is intentionally kept
+                    // by the core on unmatched navigations). A later
+                    // `NotifyListeners` in the same batch — a committed move
+                    // — clears it again.
+                    self.not_found_attempt = Some(attempted);
+                    if self.not_found_mode == NotFoundMode::Fuzzy {
+                        // Fuzzy renders in place: no `/404` navigation, no
+                        // history entry (the core's contract keeps unmatched
+                        // navigations out of history).
+                        self.host.refresh();
+                    } else {
+                        // Direct call (no nested update) and a recursion
+                        // guard for trees without a dedicated `/404` route:
+                        // that navigation itself produces another NotFound
+                        // effect.
+                        if !self.navigating_not_found {
+                            self.navigating_not_found = true;
+                            self.navigate(
+                                Location::new(NOT_FOUND_PATH),
+                                &NavigateOptions::default(),
+                            );
+                            self.navigating_not_found = false;
+                        }
                     }
                     return;
                 }
                 NavigationEffect::NotifyListeners => {
+                    // A committed navigation supersedes any unmatched
+                    // attempt recorded earlier in the same effect batch.
+                    self.not_found_attempt = None;
                     self.host.refresh();
                 }
             }
@@ -902,7 +942,9 @@ impl RouterState {
             let gc_time = node
                 .loader_gc_time
                 .unwrap_or(std::time::Duration::from_secs(300));
-            let query = factory(&params).stale_time(stale_time).gc_time(gc_time);
+            let query = factory(&params, &loc.search)
+                .stale_time(stale_time)
+                .gc_time(gc_time);
             let key = query.key.clone();
             let client = self.query_client.clone();
             let fetch_fn = query.fetch_fn.clone();
@@ -1065,6 +1107,9 @@ impl RouterState {
             .and_then(|(params, _node)| serde_json::to_value(params).ok());
         self.loader_key_cache_unit.take();
         self.loader_key_cache_params.take();
+        // A committed navigation or traversal invalidates the recorded
+        // unmatched attempt.
+        self.not_found_attempt = None;
     }
 
     #[must_use]
