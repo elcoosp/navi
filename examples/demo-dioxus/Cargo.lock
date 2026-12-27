@@ -1096,7 +1096,7 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "generational-box",
- "gloo-timers",
+ "gloo-timers 0.3.0",
  "js-sys",
  "lazy-js-bundle",
  "rustc-hash 2.1.3",
@@ -1784,6 +1784,18 @@ name = "gloo-timers"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbb143cf96099802033e0d4f4963b19fd2e0b728bcf076cd9cf7f6634f092994"
+dependencies = [
+ "futures-channel",
+ "futures-core",
+ "js-sys",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "gloo-timers"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4460540da666acdb5722b2a62ac47d18f627fcfc0c728d04dc7226b3f6d40a7"
 dependencies = [
  "futures-channel",
  "futures-core",
@@ -3534,7 +3546,8 @@ checksum = "a993555f31e5a609f617c12db6250dedcac1b0a85076912c436e6fc9b2c8e6a3"
 
 [[package]]
 name = "quoin"
-version = "0.1.0"
+version = "0.4.0"
+source = "git+https://github.com/elcoosp/quoin?branch=main#23bde2a59a03c06423d0aeba6e4b7bdcd9a9c2e6"
 dependencies = [
  "futures-core",
  "quoin-core",
@@ -3544,20 +3557,24 @@ dependencies = [
 
 [[package]]
 name = "quoin-core"
-version = "0.1.0"
+version = "0.4.0"
+source = "git+https://github.com/elcoosp/quoin?branch=main#23bde2a59a03c06423d0aeba6e4b7bdcd9a9c2e6"
 dependencies = [
  "futures-channel",
  "futures-core",
  "futures-timer",
  "futures-util",
- "gloo-timers",
- "send_wrapper",
+ "gloo-timers 0.4.1",
+ "js-sys",
+ "wasm-bindgen",
  "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
 name = "quoin-dioxus"
-version = "0.1.0"
+version = "0.4.0"
+source = "git+https://github.com/elcoosp/quoin?branch=main#23bde2a59a03c06423d0aeba6e4b7bdcd9a9c2e6"
 dependencies = [
  "dioxus",
  "dioxus-core",
@@ -3570,7 +3587,8 @@ dependencies = [
 
 [[package]]
 name = "quoin-macros"
-version = "0.1.0"
+version = "0.4.0"
+source = "git+https://github.com/elcoosp/quoin?branch=main#23bde2a59a03c06423d0aeba6e4b7bdcd9a9c2e6"
 dependencies = [
  "proc-macro2",
  "quoin-macros-core",
@@ -3581,22 +3599,24 @@ dependencies = [
 [[package]]
 name = "quoin-macros-core"
 version = "0.1.0"
+source = "git+https://github.com/elcoosp/quoin?branch=main#23bde2a59a03c06423d0aeba6e4b7bdcd9a9c2e6"
 dependencies = [
  "proc-macro2",
  "quoin-style",
  "quote",
  "syn 3.0.9",
  "thiserror 2.0.21",
- "uuid",
 ]
 
 [[package]]
 name = "quoin-style"
-version = "0.1.0"
+version = "0.4.0"
+source = "git+https://github.com/elcoosp/quoin?branch=main#23bde2a59a03c06423d0aeba6e4b7bdcd9a9c2e6"
 
 [[package]]
 name = "quoin-ui"
 version = "0.1.0"
+source = "git+https://github.com/elcoosp/quoin?branch=main#23bde2a59a03c06423d0aeba6e4b7bdcd9a9c2e6"
 
 [[package]]
 name = "quote"
@@ -3929,7 +3949,8 @@ dependencies = [
 
 [[package]]
 name = "rs-query"
-version = "0.2.0"
+version = "0.2.1"
+source = "git+https://github.com/elcoosp/rs-query?branch=main#dda2bede472efa2c466447abb77c0c2496ffdc6b"
 dependencies = [
  "dashmap",
  "futures",
@@ -4921,7 +4942,6 @@ version = "1.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4a0e2d11620c50695fe12bbbfde96b3477fe606e7284c22d505c12ce51214514"
 dependencies = [
- "getrandom 0.4.3",
  "js-sys",
  "wasm-bindgen",
 ]

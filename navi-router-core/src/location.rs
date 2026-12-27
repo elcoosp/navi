@@ -97,7 +97,7 @@ fn split_path(path: &str) -> (String, String, Option<String>) {
     (pathname, hash, query)
 }
 
-fn append_search_value<T: url::form_urlencoded::Target>(
+pub(crate) fn append_search_value<T: url::form_urlencoded::Target>(
     query: &mut url::form_urlencoded::Serializer<'_, T>,
     key: &str,
     value: &serde_json::Value,

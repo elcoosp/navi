@@ -39,6 +39,10 @@ valico = ["navi-router-core/valico"]
 # Bracketed nested search params (`filter[status]=open`), see
 # `parse_query_nested` / `query_to_string`.
 nested-search = ["navi-router-core/nested-search"]
+# Real browser history on wasm32: forwards to navi-router-core, which
+# forwards to the `history-navigation` `Browser` backend (`window.history`
+# mirroring + `popstate` re-sync). Native targets are unaffected.
+wasm = ["navi-router-core/wasm"]
 
 [dev-dependencies]
 criterion = "0.8"

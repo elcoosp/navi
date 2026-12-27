@@ -3,8 +3,35 @@ publish = false
 name = "history-navigation"
 version.workspace = true
 edition = "2024"
+description = "Browser-style history with pluggable backends: a no-op in-memory stack on native hosts, real window.history on wasm32"
 
 [dependencies]
+# wasm32 `Browser` backend: real `window.history` mirroring + `popstate`
+# re-sync. All optional — native consumers pull zero browser deps.
+serde = { version = "1", optional = true, features = ["derive"] }
+web-sys = { version = "0.3", optional = true, features = [
+    "History",
+    "Window",
+    "EventTarget",
+    "Event",
+    "PopStateEvent",
+] }
+wasm-bindgen = { version = "0.2", optional = true }
+serde-wasm-bindgen = { version = "0.6", optional = true }
+send_wrapper = { workspace = true, optional = true }
+
+[features]
+# Real browser history on wasm32: `pushState`/`replaceState`/`go` mirroring
+# plus a `popstate` listener that re-syncs the mirror and fires the
+# external-move callbacks. Native targets compile the backend out entirely.
+wasm = ["dep:serde", "dep:web-sys", "dep:wasm-bindgen", "dep:serde-wasm-bindgen", "dep:send_wrapper"]
+
+[dev-dependencies]
+criterion = "0.8"
+
+[[bench]]
+name = "history"
+harness = false
 
 # Inherit the workspace lint policy (pedantic clippy, no unsafe).
 [lints]

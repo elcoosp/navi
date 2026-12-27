@@ -128,6 +128,27 @@ jobs:
             lcov.info
             coverage-summary.txt
 
+  wasm:
+    name: wasm32 (history-navigation backends)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      # The wasm `wasm` feature selects the real `window.history` backend
+      # (docs/BRAINSTORM.md §6.13). Lib-level checks only: criterion benches
+      # cannot target wasm32 (rayon), and wasm tests need a browser harness.
+      # `navi-router` is checked on native only — quoin-core's wasm32
+      # keydown path is currently broken upstream (missing `JsCast` import).
+      - name: Check the browser backend and router core on wasm32
+        run: |
+          cargo check -p history-navigation --target wasm32-unknown-unknown --features wasm --lib
+          cargo check -p navi-router-core --target wasm32-unknown-unknown --features wasm --lib
+          cargo clippy -p history-navigation --target wasm32-unknown-unknown --features wasm --lib -- -D warnings
+          cargo clippy -p navi-router-core --target wasm32-unknown-unknown --features wasm --lib -- -D warnings
+
   build-example:
     name: Build example app
     runs-on: ubuntu-latest

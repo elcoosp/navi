@@ -14,8 +14,21 @@ pub struct History {
 impl History {
     #[must_use]
     pub fn new(initial: Location) -> Self {
+        // Backend selection happens inside `history-navigation`: the no-op
+        // `InMemory` stack on native hosts, the real `window.history`
+        // `Browser` backend on wasm32 with the `wasm` feature (see
+        // docs/BRAINSTORM.md §6.13). The wasm branch additionally syncs the
+        // browser URL from the location on every push/replace.
+        #[cfg(all(feature = "wasm", target_arch = "wasm32"))]
+        let inner =
+            BrowserHistory::with_backend(Box::new(history_navigation::Browser::with_url_mapper(
+                initial,
+                Some(Box::new(location_history_url)),
+            )));
+        #[cfg(not(all(feature = "wasm", target_arch = "wasm32")))]
+        let inner = BrowserHistory::new(initial);
         Self {
-            inner: BrowserHistory::new(initial),
+            inner,
             listeners: Vec::new(),
         }
     }
@@ -103,6 +116,47 @@ impl History {
         let loc = self.inner.current();
         self.notify_listeners(loc);
     }
+
+    /// Applies any out-of-band browser moves the backend queued since the
+    /// last call (wasm `popstate` re-syncs after a user back-swipe or
+    /// traversal the router did not initiate) and notifies the registered
+    /// listeners so hosts can re-render.
+    ///
+    /// Browser events arrive asynchronously; mutating calls reconcile
+    /// automatically, and hosts with a render loop poll this explicitly at
+    /// frame boundaries. Always `false` on native (the no-op backend never
+    /// moves out-of-band).
+    pub fn poll_external_moves(&mut self) -> bool {
+        let moved = self.inner.poll_external_moves();
+        if moved {
+            self.notify_current();
+        }
+        moved
+    }
+}
+
+/// Builds the browser URL for a location — the `pushState` / `replaceState`
+/// payload: `pathname?search#hash` with form-encoded query pairs.
+#[cfg(all(feature = "wasm", target_arch = "wasm32"))]
+fn location_history_url(loc: &Location) -> String {
+    let mut url = loc.pathname.clone();
+    if let serde_json::Value::Object(map) = &loc.search
+        && !map.is_empty()
+    {
+        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+        for (key, value) in map {
+            crate::location::append_search_value(&mut serializer, key, value);
+        }
+        url.push('?');
+        url.push_str(&serializer.finish());
+    }
+    if !loc.hash.is_empty() {
+        // The hash field may or may not carry its leading `#`.
+        let fragment = loc.hash.strip_prefix('#').unwrap_or(&loc.hash);
+        url.push('#');
+        url.push_str(fragment);
+    }
+    url
 }
 
 type LocationListener = Box<dyn Fn(&Location) + Send + Sync>;
@@ -223,5 +277,15 @@ mod tests {
         assert_eq!(history.current_ref().pathname, "/c");
         assert_eq!(history.current_ref().hash, "frag");
         assert_eq!(history.current(), history.current_ref().clone());
+    }
+
+    #[test]
+    fn test_poll_external_moves_is_noop_on_native() {
+        // The no-op backend never moves out-of-band: polling is always
+        // false and the current location is untouched.
+        let mut history = History::new(Location::new("/"));
+        history.push(Location::new("/a"));
+        assert!(!history.poll_external_moves());
+        assert_eq!(history.current_ref().pathname, "/a");
     }
 }
