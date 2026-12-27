@@ -10,7 +10,7 @@
 //! expanded panel toggle; and the full keyboard shortcut set.
 
 use navi_router::{
-    Navigator, NotFoundMode, RouterEvent, RouterHandle,
+    LoaderState, Navigator, NotFoundMode, RouterEvent, RouterHandle,
     event_bus::{self, TimedEvent},
 };
 use quoin_ui::node::{NodeEventCtx, StyleCmd};
@@ -256,7 +256,8 @@ pub fn build_event_display(
     }
 }
 
-/// Enhanced node info for the routes tree (meta, timings, before-load).
+/// Enhanced node info for the routes tree (meta, timings, before-load,
+/// loader status badge).
 #[derive(Clone)]
 struct EnhancedNodeInfo {
     pattern: String,
@@ -267,6 +268,7 @@ struct EnhancedNodeInfo {
     gc_time: Option<Duration>,
     meta: HashMap<String, serde_json::Value>,
     before_load: bool,
+    loader_state: LoaderState,
 }
 
 /// One cache-table row.
@@ -726,6 +728,43 @@ fn section_title(text: &str, icon: &str, color: ThemeToken) -> Node {
         .build()
 }
 
+/// The routes-tab loader status badge (docs/feature-parity.md §5.1):
+/// colored Idle / Loading / Ready / Error pill for a route's loader, with
+/// the failure message rendered beside an error badge.
+fn loader_status_pill(state: &LoaderState) -> Node {
+    let (label, token) = match state {
+        LoaderState::Idle => ("idle", ThemeToken::MutedForeground),
+        LoaderState::Loading => ("loading", ThemeToken::Info),
+        LoaderState::Ready => ("ready", ThemeToken::Success),
+        LoaderState::Error(_) => ("error", ThemeToken::Danger),
+    };
+    let mut pill = Node::div().styles([StyleCmd::Flex, StyleCmd::ItemsCenter, StyleCmd::Gap(4.0)]);
+    pill = pill.child(
+        Node::div()
+            .styles([
+                StyleCmd::PaddingX(4.0),
+                StyleCmd::Rounded(2.0),
+                StyleCmd::Background(TextColor::TokenWithOpacity(token, 0.15)),
+                StyleCmd::TextColor(TextColor::Token(token)),
+                StyleCmd::TextSize(9.0),
+            ])
+            .child(label)
+            .build(),
+    );
+    if let LoaderState::Error(message) = state {
+        pill = pill.child(
+            Node::div()
+                .styles([
+                    StyleCmd::TextSize(9.0),
+                    StyleCmd::TextColor(TextColor::Token(ThemeToken::Danger)),
+                ])
+                .child(message.clone())
+                .build(),
+        );
+    }
+    pill.build()
+}
+
 fn render_routes_tab(me: &SharedModel, inputs: &dyn InputValues) -> Node {
     let mut container =
         Node::div().styles([StyleCmd::Flex, StyleCmd::FlexCol, StyleCmd::Gap(12.0)]);
@@ -893,6 +932,7 @@ fn render_routes_tab(me: &SharedModel, inputs: &dyn InputValues) -> Node {
                 gc_time: node.loader_gc_time,
                 meta: node.meta.clone(),
                 before_load: node.before_load.is_some(),
+                loader_state: state.loader_status_for_route(&node.id),
             },
         );
     }
@@ -1105,26 +1145,28 @@ fn render_node(
         if has_loader {
             tags.push("loader");
         }
-        row = row.child(
+        let mut tags_row = Node::div().styles([StyleCmd::Flex, StyleCmd::Gap(4.0)]);
+        tags_row = tags_row.children(tags.into_iter().map(|tag| {
             Node::div()
-                .styles([StyleCmd::Flex, StyleCmd::Gap(4.0)])
-                .children(tags.into_iter().map(|tag| {
-                    Node::div()
-                        .styles([
-                            StyleCmd::PaddingX(4.0),
-                            StyleCmd::Rounded(2.0),
-                            StyleCmd::Background(TextColor::TokenWithOpacity(
-                                ThemeToken::MutedForeground,
-                                0.1,
-                            )),
-                            StyleCmd::TextColor(TextColor::Token(ThemeToken::MutedForeground)),
-                            StyleCmd::TextSize(9.0),
-                        ])
-                        .child(tag)
-                        .build()
-                }))
-                .build(),
-        );
+                .styles([
+                    StyleCmd::PaddingX(4.0),
+                    StyleCmd::Rounded(2.0),
+                    StyleCmd::Background(TextColor::TokenWithOpacity(
+                        ThemeToken::MutedForeground,
+                        0.1,
+                    )),
+                    StyleCmd::TextColor(TextColor::Token(ThemeToken::MutedForeground)),
+                    StyleCmd::TextSize(9.0),
+                ])
+                .child(tag)
+                .build()
+        }));
+        // Loader status badge (docs/feature-parity.md §5.1): per-route
+        // Idle / Loading / Ready / Error recorded by the adapter.
+        if has_loader {
+            tags_row = tags_row.child(loader_status_pill(&info.loader_state));
+        }
+        row = row.child(tags_row.build());
     }
 
     // Enhanced details: meta, stale/gc times, before_load.
