@@ -37,11 +37,11 @@ pub mod navigator;
 pub mod state;
 
 pub use components::{
-    Awaited, Link, Outlet, PreloadType, RouterProvider, ScrollRestoration, SuspenseBoundary,
-    register_route_component,
+    Awaited, ErrorBoundary, Link, Outlet, PreloadType, RouterProvider, ScrollRestoration,
+    SuspenseBoundary, register_route_component,
 };
 pub use navigator::Navigator;
 pub use state::{
-    AnyData, LoaderOutcome, LoaderState, NotFoundMode, RouteDef, RouterEvent, RouterHandle,
-    RouterHost, RouterOptions, RouterState,
+    AnyData, LoaderError, LoaderOutcome, LoaderState, NotFoundMode, RouteDef, RouterEvent,
+    RouterHandle, RouterHost, RouterOptions, RouterState,
 };
