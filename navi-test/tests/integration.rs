@@ -486,11 +486,13 @@ fn test_router_state_loader_registration_and_keys() {
     handle.update(|state| {
         state.register_loader_factory(
             "user",
-            Arc::new(move |_params: &HashMap<String, String>| {
-                rs_query::Query::new(rs_query::QueryKey::new("test").with("k", "v"), || async {
-                    Ok(LoaderOutcome::Data(AnyData::new("payload".to_string())))
-                })
-            }),
+            Arc::new(
+                move |_params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    rs_query::Query::new(rs_query::QueryKey::new("test").with("k", "v"), || async {
+                        Ok(LoaderOutcome::Data(AnyData::new("payload".to_string())))
+                    })
+                },
+            ),
         );
     });
     let state = handle.read();
@@ -685,7 +687,7 @@ fn test_router_state_spawns_loaders_via_host() {
     handle.update(|state| {
         state.register_loader_factory(
             "user",
-            Arc::new(move |params: &HashMap<String, String>| {
+            Arc::new(move |params: &HashMap<String, String>, _search: &serde_json::Value| {
                 let id = params.get("id").cloned().unwrap_or_default();
                 rs_query::Query::new(
                     rs_query::QueryKey::new("navi_loader")
