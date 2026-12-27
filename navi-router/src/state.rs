@@ -139,6 +139,19 @@ pub enum LoaderOutcome<T> {
     NotFound(NotFound),
 }
 
+/// The errored loader of the currently matched route chain, probed leaf
+/// first and surfaced by [`RouterState::current_loader_error`]
+/// (docs/feature-parity.md, loaders row: "No error boundaries").
+/// [`ErrorBoundary`](crate::ErrorBoundary) renders it; the `route_id`
+/// feeds [`RouterState::retry_loader`].
+#[derive(Clone, Copy, Debug)]
+pub struct LoaderError<'a> {
+    /// Route id whose loader failed.
+    pub route_id: &'a str,
+    /// The loader's error message.
+    pub message: &'a str,
+}
+
 impl<T: std::fmt::Debug> std::fmt::Debug for LoaderOutcome<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -340,6 +353,15 @@ pub struct RouterState {
     /// landing, redirect/not-found resolution, failure — read through
     /// [`RouterState::loader_status_for_route`].
     loader_states: FxHashMap<String, LoaderState>,
+    /// In-flight navigation loader runs keyed by route id, with each run's
+    /// cancellation token (docs/feature-parity.md, loaders row: "loader
+    /// cancel/abort missing"). Commit sites abort the runs of routes that
+    /// leave the matched chain; `cancel_pending_loaders` is the explicit
+    /// knob. A run's entry is removed when it completes or is aborted; the
+    /// generation guards against an older run retiring a newer run's entry.
+    inflight_loaders: FxHashMap<String, (rs_query::CancellationToken, u64)>,
+    /// Monotonic loader-run id backing the generation guard above.
+    loader_run_seq: u64,
     /// Framework-agnostic host seam (repaint + UI-thread spawn).
     pub host: RouterHost,
     /// Opaque window identity for `navi-core`'s context tree.
@@ -600,6 +622,8 @@ impl RouterState {
             current_params_json: None,
             loader_key_cache_unit: OnceCell::new(),
             loader_key_cache_params: OnceCell::new(),
+            inflight_loaders: FxHashMap::default(),
+            loader_run_seq: 0,
         };
         state.refresh_match_caches();
         state
@@ -614,6 +638,7 @@ impl RouterState {
         if moved {
             self.current_match = self.core.current_match.clone();
             self.refresh_match_caches();
+            self.cancel_departed_loaders(&previous_ids);
             let to_loc = self.current_location();
             self.fire_lifecycle_hooks(&previous_ids, &from_loc, &to_loc);
         }
@@ -627,6 +652,7 @@ impl RouterState {
         if moved {
             self.current_match = self.core.current_match.clone();
             self.refresh_match_caches();
+            self.cancel_departed_loaders(&previous_ids);
             let to_loc = self.current_location();
             self.fire_lifecycle_hooks(&previous_ids, &from_loc, &to_loc);
         }
@@ -639,6 +665,7 @@ impl RouterState {
         self.core.go(delta);
         self.current_match = self.core.current_match.clone();
         self.refresh_match_caches();
+        self.cancel_departed_loaders(&previous_ids);
         let to_loc = self.current_location();
         self.fire_lifecycle_hooks(&previous_ids, &from_loc, &to_loc);
     }
@@ -787,6 +814,7 @@ impl RouterState {
                             .navigate_with(loc_clone, &options_clone, matched.clone());
                     state.current_match = state.core.current_match.clone();
                     state.refresh_match_caches();
+                    state.cancel_departed_loaders(&previous_ids);
                     state.handle_navigation_effects(effects);
                     state.fire_lifecycle_hooks(&previous_ids, &from_loc, &to_loc);
                 });
@@ -799,6 +827,7 @@ impl RouterState {
         let effects = self.core.navigate_with(loc.clone(), options, matched);
         self.current_match = self.core.current_match.clone();
         self.refresh_match_caches();
+        self.cancel_departed_loaders(&previous_ids);
         self.handle_navigation_effects(effects);
         if let Some(from_loc) = &from {
             self.fire_lifecycle_hooks(&previous_ids, from_loc, &loc);
@@ -810,93 +839,7 @@ impl RouterState {
         for effect in effects {
             match effect {
                 NavigationEffect::SpawnLoader { route_id, params } => {
-                    if let Some(factory) = self.loader_factories.get(&route_id) {
-                        // Devtools §5.1 badge: the loader is in flight from
-                        // spawn time, before the queued future ever runs.
-                        self.loader_states
-                            .insert(route_id.clone(), LoaderState::Loading);
-                        // The factory derives the cache key (loaderDeps
-                        // segment included) from the just-committed search,
-                        // matching what the typed accessors will build.
-                        let search = self.core.history().current_ref().search.clone();
-                        let query = factory(&params, &search);
-                        let key = query.key.clone();
-                        let client = self.query_client.clone();
-                        let fetch_fn = query.fetch_fn.clone();
-                        let query_options = query.options.clone();
-                        let handle = current_handle_of(self);
-                        let badge_route_id = route_id.clone();
-
-                        // The fetch future is pushed before the show timer
-                        // (armed in `suspense_loader_started`), so under the
-                        // queued test host the loader completes before its
-                        // timer pops — the no-flash ordering. Real executors
-                        // interleave; the gate re-checks liveness at fire
-                        // time either way.
-                        self.host.spawn(Box::pin(async move {
-                            let result = (fetch_fn)().await;
-                            // The fetch finished (any outcome): leave the
-                            // suspense pending cycle before dispatching.
-                            handle.update(RouterState::suspense_loader_finished);
-                            match result {
-                                Ok(outcome) => match outcome {
-                                    LoaderOutcome::Data(data) => {
-                                        client.set_query_data(&key, data, query_options.clone());
-                                        handle.update(|state| {
-                                            state
-                                                .loader_states
-                                                .insert(badge_route_id.clone(), LoaderState::Ready);
-                                        });
-                                        handle.refresh();
-                                    }
-                                    LoaderOutcome::Redirect(redirect) => {
-                                        // The loader resolved to a redirect:
-                                        // the route's run finished cleanly.
-                                        handle.update(|state| {
-                                            state
-                                                .loader_states
-                                                .insert(badge_route_id.clone(), LoaderState::Ready);
-                                        });
-                                        let nav = crate::Navigator::from_handle(&handle);
-                                        nav.push_location(Location::new(&redirect.to));
-                                    }
-                                    LoaderOutcome::NotFound(not_found) => {
-                                        // No nested `handle.update` (locks are
-                                        // not reentrant): record the data, then
-                                        // navigate after the update closes.
-                                        let mut navigate_not_found = false;
-                                        handle.update(|state| {
-                                            state.not_found_data = not_found.data;
-                                            state
-                                                .loader_states
-                                                .insert(badge_route_id.clone(), LoaderState::Ready);
-                                            navigate_not_found =
-                                                state.current_location().pathname != NOT_FOUND_PATH;
-                                        });
-                                        if navigate_not_found {
-                                            let nav = crate::Navigator::from_handle(&handle);
-                                            nav.push(NOT_FOUND_PATH);
-                                        }
-                                        handle.refresh();
-                                    }
-                                },
-                                Err(e) => {
-                                    // Devtools §5.1 badge: surface the failure
-                                    // per route instead of only logging it.
-                                    let message = e.to_string();
-                                    log::error!("Loader error for {route_id}: {message}");
-                                    handle.update(|state| {
-                                        state.loader_states.insert(
-                                            badge_route_id.clone(),
-                                            LoaderState::Error(message),
-                                        );
-                                    });
-                                    handle.refresh();
-                                }
-                            }
-                        }));
-                        self.suspense_loader_started();
-                    }
+                    self.spawn_loader_run(&route_id, &params);
                 }
                 NavigationEffect::Redirect { to, replace } => {
                     // Direct call: we are already inside `update`, so a
@@ -1005,6 +948,7 @@ impl RouterState {
         let effects = self.core.transact(ops);
         self.current_match = self.core.current_match.clone();
         self.refresh_match_caches();
+        self.cancel_departed_loaders(&previous_ids);
         self.handle_navigation_effects(effects);
         if let (Some(from_loc), Some(to_loc)) = (from.as_ref(), &to) {
             self.fire_lifecycle_hooks(&previous_ids, from_loc, to_loc);
@@ -1260,6 +1204,250 @@ impl RouterState {
             .get(route_id)
             .cloned()
             .unwrap_or(LoaderState::Idle)
+    }
+
+    /// The errored loader of the currently matched route chain, probed leaf
+    /// first (docs/feature-parity.md, loaders row: "No error boundaries").
+    /// [`ErrorBoundary`](crate::ErrorBoundary) renders it; `None` when every
+    /// loader in the chain is healthy. The `route_id` feeds
+    /// [`RouterState::retry_loader`].
+    #[must_use]
+    pub fn current_loader_error(&self) -> Option<LoaderError<'_>> {
+        let chain = self.matched_ancestor_ids();
+        for id in chain.iter().rev() {
+            // Borrow the id back from the registry itself, so the returned
+            // references live as long as `&self` (not as the temporary
+            // chain vec).
+            if let Some((key, LoaderState::Error(message))) = self.loader_states.get_key_value(id) {
+                return Some(LoaderError {
+                    route_id: key.as_str(),
+                    message,
+                });
+            }
+        }
+        None
+    }
+
+    /// Re-runs the loader factory of `route_id` with the current match's
+    /// params and the current search — the reset half of the error-boundary
+    /// row (docs/feature-parity.md, loaders row). The route must be part of
+    /// the currently matched chain and have a registered factory; the
+    /// re-run participates in the cancellation registry and the suspense
+    /// cycle exactly like a navigation-spawned run. Returns `false` when
+    /// the route is unmatched or factory-less.
+    pub fn retry_loader(&mut self, route_id: &str) -> bool {
+        let Some((params, _)) = self.current_match.clone() else {
+            return false;
+        };
+        if !self.matched_ancestor_ids().iter().any(|id| id == route_id) {
+            return false;
+        }
+        if !self.loader_factories.contains_key(route_id) {
+            return false;
+        }
+        self.spawn_loader_run(route_id, &params);
+        true
+    }
+
+    /// Re-runs every errored loader of the current chain (leaf-first
+    /// order); returns the number of re-runs started. The reset affordance
+    /// for [`ErrorBoundary`](crate::ErrorBoundary).
+    pub fn retry_errored_loaders(&mut self) -> usize {
+        let chain = self.matched_ancestor_ids();
+        let errored: Vec<String> = chain
+            .iter()
+            .rev()
+            .filter(|id| matches!(self.loader_states.get(*id), Some(LoaderState::Error(_))))
+            .cloned()
+            .collect();
+        let mut retried = 0;
+        for id in errored {
+            if self.retry_loader(&id) {
+                retried += 1;
+            }
+        }
+        retried
+    }
+
+    /// Aborts the in-flight loader run of `route_id`, if one is registered
+    /// (docs/feature-parity.md, loaders row: "loader cancel/abort missing").
+    /// Returns `true` when a run was aborted. The aborted run drops its
+    /// fetch future, resets its badge to `Idle` and leaves its suspense
+    /// cycle.
+    pub fn cancel_loader(&mut self, route_id: &str) -> bool {
+        if let Some((token, _)) = self.inflight_loaders.remove(route_id) {
+            token.cancel();
+            return true;
+        }
+        false
+    }
+
+    /// Aborts every in-flight navigation loader run; returns the number of
+    /// runs aborted. Preloads never register runs (they are fire-and-forget
+    /// by design), so only navigation/retry runs end here.
+    pub fn cancel_pending_loaders(&mut self) -> usize {
+        let mut aborted = 0;
+        for (_, (token, _)) in self.inflight_loaders.drain() {
+            token.cancel();
+            aborted += 1;
+        }
+        aborted
+    }
+
+    /// Aborts the in-flight loader runs of routes that just left the
+    /// matched chain (`previous_ids` → current). Called at every commit
+    /// site after the match refresh; the departure set is exactly the set
+    /// the `on_leave` lifecycle hooks fire for. Returns the number of
+    /// aborted runs.
+    fn cancel_departed_loaders(&mut self, previous_ids: &[String]) -> usize {
+        use std::collections::HashSet;
+
+        let current_ids = self.matched_ancestor_ids();
+        let current: HashSet<&String> = current_ids.iter().collect();
+        let mut aborted = 0;
+        for id in previous_ids {
+            if current.contains(id) {
+                continue;
+            }
+            if self.cancel_loader(id) {
+                aborted += 1;
+            }
+        }
+        aborted
+    }
+
+    /// Removes the registry entry for `route_id` when it still belongs to
+    /// run `run_gen`: a finished older run must not retire a newer run's
+    /// entry (same route re-navigated or retried mid-flight).
+    fn retire_loader_run(&mut self, route_id: &str, run_gen: u64) {
+        if self
+            .inflight_loaders
+            .get(route_id)
+            .is_some_and(|(_, entry_gen)| *entry_gen == run_gen)
+        {
+            self.inflight_loaders.remove(route_id);
+        }
+    }
+
+    /// Spawns one loader run for `route_id` on the host seam: drives the
+    /// badge to `Loading`, arms the suspense cycle, and registers the run
+    /// in the cancellation registry. A no-op when no factory is registered.
+    ///
+    /// The fetch is wrapped in `rs_query::cancellable_fetch` with the
+    /// registry's token: cancelling it drops the in-flight fetch future
+    /// before anything lands in the cache, and the run cleans up its
+    /// badge, suspense cycle and registry entry.
+    fn spawn_loader_run(&mut self, route_id: &str, params: &HashMap<String, String>) {
+        let Some(factory) = self.loader_factories.get(route_id) else {
+            return;
+        };
+        // Devtools §5.1 badge: the loader is in flight from spawn time,
+        // before the queued future ever runs.
+        self.loader_states
+            .insert(route_id.to_string(), LoaderState::Loading);
+        // The factory derives the cache key (loaderDeps segment included)
+        // from the just-committed search, matching what the typed
+        // accessors will build.
+        let search = self.core.history().current_ref().search.clone();
+        let query = factory(params, &search);
+        let key = query.key.clone();
+        let client = self.query_client.clone();
+        let fetch_fn = query.fetch_fn.clone();
+        let query_options = query.options.clone();
+        let handle = current_handle_of(self);
+        // Cancellation registry: the token is the abort seam; the
+        // generation keeps a finished older run from retiring a newer
+        // run's entry.
+        let token = rs_query::CancellationToken::new();
+        self.loader_run_seq += 1;
+        let run_gen = self.loader_run_seq;
+        self.inflight_loaders
+            .insert(route_id.to_string(), (token.clone(), run_gen));
+        let badge_route_id = route_id.to_string();
+
+        // The fetch future is pushed before the show timer (armed in
+        // `suspense_loader_started`), so under the queued test host the
+        // loader completes before its timer pops — the no-flash ordering.
+        // Real executors interleave; the gate re-checks liveness at fire
+        // time either way.
+        self.host.spawn(Box::pin(async move {
+            // `cancellable_fetch` drops the in-flight future at the
+            // cancellation point and reports the abort as
+            // `QueryError::cancelled`.
+            let result = rs_query::cancellable_fetch(token, move || fetch_fn()).await;
+            // The fetch finished (any outcome): leave the suspense pending
+            // cycle before dispatching.
+            handle.update(RouterState::suspense_loader_finished);
+            match result {
+                Ok(outcome) => match outcome {
+                    LoaderOutcome::Data(data) => {
+                        client.set_query_data(&key, data, query_options.clone());
+                        handle.update(move |state| {
+                            state.retire_loader_run(&badge_route_id, run_gen);
+                            state
+                                .loader_states
+                                .insert(badge_route_id.clone(), LoaderState::Ready);
+                        });
+                        handle.refresh();
+                    }
+                    LoaderOutcome::Redirect(redirect) => {
+                        // The loader resolved to a redirect: the route's
+                        // run finished cleanly.
+                        handle.update(move |state| {
+                            state.retire_loader_run(&badge_route_id, run_gen);
+                            state
+                                .loader_states
+                                .insert(badge_route_id.clone(), LoaderState::Ready);
+                        });
+                        let nav = crate::Navigator::from_handle(&handle);
+                        nav.push_location(Location::new(&redirect.to));
+                    }
+                    LoaderOutcome::NotFound(not_found) => {
+                        // No nested `handle.update` (locks are not
+                        // reentrant): record the data, then navigate after
+                        // the update closes.
+                        let navigate_not_found = handle.update(move |state| {
+                            state.retire_loader_run(&badge_route_id, run_gen);
+                            state.not_found_data = not_found.data;
+                            state
+                                .loader_states
+                                .insert(badge_route_id, LoaderState::Ready);
+                            state.current_location().pathname != NOT_FOUND_PATH
+                        });
+                        if navigate_not_found {
+                            let nav = crate::Navigator::from_handle(&handle);
+                            nav.push(NOT_FOUND_PATH);
+                        }
+                        handle.refresh();
+                    }
+                },
+                Err(e) if e.is_cancelled() => {
+                    // Aborted run: nothing landed, the badge returns to
+                    // Idle and the registry entry is gone.
+                    handle.update(move |state| {
+                        state.retire_loader_run(&badge_route_id, run_gen);
+                        state
+                            .loader_states
+                            .insert(badge_route_id, LoaderState::Idle);
+                    });
+                    handle.refresh();
+                }
+                Err(e) => {
+                    // Devtools §5.1 badge: surface the failure per route
+                    // instead of only logging it.
+                    let message = e.to_string();
+                    log::error!("Loader error for {badge_route_id}: {message}");
+                    handle.update(move |state| {
+                        state.retire_loader_run(&badge_route_id, run_gen);
+                        state
+                            .loader_states
+                            .insert(badge_route_id, LoaderState::Error(message));
+                    });
+                    handle.refresh();
+                }
+            }
+        }));
+        self.suspense_loader_started();
     }
 
     #[must_use]
