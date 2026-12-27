@@ -112,6 +112,7 @@ component! {
                         button(label: "User 1", class: "bg-blue-600 text-white rounded-md px-2 py-1", on_click: |_| crate::navigate_to("/users/1"))
                         button(label: "User 42", class: "bg-blue-600 text-white rounded-md px-2 py-1", on_click: |_| crate::navigate_to("/users/42"))
                         button(label: "Slow", class: "bg-blue-600 text-white rounded-md px-2 py-1", on_click: |_| crate::navigate_to("/slow"))
+                        button(label: "Error boundary", class: "bg-blue-600 text-white rounded-md px-2 py-1", on_click: |_| crate::navigate_to("/error_demo"))
                         button(label: "Guarded", class: "bg-blue-600 text-white rounded-md px-2 py-1", on_click: |_| crate::navigate_to("/guarded"))
                         button(label: "404", class: "bg-blue-600 text-white rounded-md px-2 py-1", on_click: |_| crate::navigate_to("/definitely-missing"))
                         button(label: "Back", class: "bg-blue-600 text-white rounded-md px-2 py-1", on_click: |_| crate::go_back())
@@ -151,6 +152,11 @@ component! {
                             } else {
                                 p() { "Loading… watch the pending header note." }
                             }
+                        }
+                    } else if [info.route_id == "ErrorDemoRoute"] {
+                        div(class: "flex flex-col gap-2 p-3 bg-gray-800 rounded-md") {
+                            h3() { "Error boundary demo" }
+                            p() { "The node route below renders its loader failure through an ErrorBoundary; the Retry button recovers it." }
                         }
                     } else if [info.route_id == "GuardedRoute"] {
                         div(class: "flex flex-col gap-2 p-3 bg-gray-800 rounded-md") {
