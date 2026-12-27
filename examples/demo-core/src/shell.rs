@@ -27,10 +27,10 @@ use floem::prelude::*;
 use xilem::WidgetView as _;
 
 // The state fields are quoin signals; `get`/`update` come from this trait.
-// (Import is consumed inside the macro expansion, which rustc cannot see —
-// hence the `as _` + allow.)
-#[allow(unused_imports)]
-use quoin::Signal as _;
+// (The import is consumed inside the macro expansion, which rustc cannot
+// attribute.) Anonymous public re-export: keeps the trait in scope for the
+// expansion without an `#[allow]` — a public API item is never "unused".
+pub use quoin::Signal as _;
 
 /// Backend label for the header (proves the same source runs everywhere).
 const FRAMEWORK: &str = crate::FRAMEWORK;
