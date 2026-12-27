@@ -29,8 +29,12 @@ pub enum NavigationEffect {
         to: String,
         replace: bool,
     },
+    /// No route matched the navigation target. `attempted` carries the
+    /// unmatched pathname so not-found rendering can pick the closest
+    /// dedicated 404 scope.
     NotFound {
         data: Option<serde_json::Value>,
+        attempted: String,
     },
     NotifyListeners,
 }
@@ -41,7 +45,7 @@ impl NavigationEffect {
     #[must_use]
     pub fn not_found_payload(&self) -> Option<&serde_json::Value> {
         match self {
-            NavigationEffect::NotFound { data } => data.as_ref(),
+            NavigationEffect::NotFound { data, .. } => data.as_ref(),
             _ => None,
         }
     }
@@ -98,6 +102,7 @@ impl RouterCore {
         let Some((params, matched_node)) = matched else {
             effects.push(NavigationEffect::NotFound {
                 data: self.not_found_data.clone(),
+                attempted: loc.pathname.clone(),
             });
             self.pending_navigation = None;
             return effects;
