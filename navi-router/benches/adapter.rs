@@ -7,7 +7,8 @@ use navi_router::components::link::path_is_active;
 use navi_router::state::LocalFuture;
 use navi_router::state::ScrollPositions;
 use navi_router::{
-    Location, NavigateOptions, RouteNode, RoutePattern, RouteTree, RouterHandle, RouterHost,
+    AnyData, LoaderOutcome, Location, NavigateOptions, RouteNode, RoutePattern, RouteTree,
+    RouterHandle, RouterHost,
 };
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -145,11 +146,41 @@ fn bench_navigation(c: &mut Criterion) {
     });
 }
 
+fn bench_loader_status(c: &mut Criterion) {
+    // One navigation loader left in flight (the queued bench host never
+    // drains): the status map holds a `Loading` entry for `home`, so the
+    // measured hit path is the per-frame devtools badge lookup.
+    let handle = setup();
+    handle.update(|state| {
+        state.register_loader_factory(
+            "home",
+            Arc::new(
+                |_params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    rs_query::Query::new(
+                        rs_query::QueryKey::new("navi_loader")
+                            .with("route", "home")
+                            .with("params", "null"),
+                        || async move { Ok(LoaderOutcome::Data(AnyData::new("home".to_string()))) },
+                    )
+                },
+            ),
+        );
+        state.navigate(Location::new("/"), &NavigateOptions::default());
+    });
+    c.bench_function("state/loader_status_for_route_hit", |b| {
+        b.iter(|| handle.read().loader_status_for_route(black_box("home")));
+    });
+    c.bench_function("state/loader_status_for_route_idle", |b| {
+        b.iter(|| handle.read().loader_status_for_route(black_box("about")));
+    });
+}
+
 criterion_group!(
     benches,
     bench_read_state,
     bench_scroll_positions,
     bench_path_is_active,
-    bench_navigation
+    bench_navigation,
+    bench_loader_status
 );
 criterion_main!(benches);
