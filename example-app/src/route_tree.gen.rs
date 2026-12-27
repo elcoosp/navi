@@ -2,7 +2,7 @@
 
 // Module declarations for discovered routes
 #[path = "routes/$.rs"] pub mod splat;
-#[path = "routes/(marketing)/about.rs"] pub mod marketing_about;
+#[path = "routes/(marketing)/pricing.rs"] pub mod marketing_pricing;
 #[path = "routes/__root.rs"] pub mod _root;
 #[path = "routes/_auth/mod.rs"] pub mod _auth;
 #[path = "routes/_auth/profile.rs"] pub mod _auth_profile;
@@ -26,7 +26,7 @@
 #[path = "routes/users/$.rs"] pub mod users_splat;
 #[path = "routes/users/$id.rs"] pub mod users_param_id;
 #[path = "routes/users/index.rs"] pub mod users_index;
-#[path = "routes/users/{-}.rs"] pub mod users;
+#[path = "routes/users/{-$id}.rs"] pub mod users_optional_id;
 #[path = "routes/validation-test/garde.rs"] pub mod validation_test_garde;
 #[path = "routes/validation-test/index.rs"] pub mod validation_test_index;
 #[path = "routes/validation-test/valico.rs"] pub mod validation_test_valico;
@@ -110,7 +110,7 @@ let mut tree = navi_router::RouteTree::new();
     }
 
     {
-        let mut node = marketing_about::MarketingAboutRoute::build_node();
+        let mut node = marketing_pricing::MarketingPricingRoute::build_node();
         node.parent = Some("RootRoute".into());
         tree.add_route(node);
     }
@@ -188,7 +188,7 @@ let mut tree = navi_router::RouteTree::new();
     }
 
     {
-        let mut node = users::OptionalUserRoute::build_node();
+        let mut node = users_optional_id::OptionalUserRoute::build_node();
         node.parent = Some("RootRoute".into());
         tree.add_route(node);
     }
@@ -244,7 +244,7 @@ login::LoginRoute::register();
 meta::MetaDemoRoute::register();
 scroll::ScrollRoute::register();
 settings::SettingsRoute::register();
-marketing_about::MarketingAboutRoute::register();
+marketing_pricing::MarketingPricingRoute::register();
 _auth::AuthLayoutRoute::register();
 _auth_profile::ProfileRoute::register();
 admin_dashboard::AdminDashboardRoute::register();
@@ -257,7 +257,7 @@ docs_splat::DocsRoute::register();
 users_splat::UsersNotFoundRoute::register();
 users_param_id::UsersParamIdRoute::register();
 users_index::UsersIndexRoute::register();
-users::OptionalUserRoute::register();
+users_optional_id::OptionalUserRoute::register();
 #[cfg(feature = "garde")] validation_test_garde::GardeTestRoute::register();
 validation_test_index::ValidationTestIndexRoute::register();
 #[cfg(feature = "valico")] validation_test_valico::ValicoTestRoute::register();
