@@ -2,9 +2,12 @@
 
 use crate::RouterHandle;
 use crate::state::NotFoundMode;
+use navi_router_core::NOT_FOUND_ROOT_ID;
 use quoin_ui::Node;
 use rustc_hash::FxHashMap;
 use std::sync::{Arc, LazyLock, Mutex};
+
+use crate::state::RouterState;
 
 type NodeConstructor = Arc<dyn Fn() -> Node + Send + Sync>;
 
@@ -36,6 +39,20 @@ pub fn route_component(route_id: &str) -> Option<NodeConstructor> {
         .expect("route registry lock")
         .get(route_id)
         .cloned()
+}
+
+/// The dedicated not-found constructor selected by `not_found_mode` for an
+/// attempted path. `Root` always renders the global dedicated 404;
+/// `Fuzzy` probes path-prefix scopes longest-first (see
+/// `navi_router_core::not_found_probe_ids`) and falls back to the root
+/// component — the plan's "render the deepest matched layout's 404 outlet".
+fn not_found_constructor_for(state: &RouterState, attempted_path: &str) -> Option<NodeConstructor> {
+    match state.not_found_mode {
+        NotFoundMode::Root => route_component(NOT_FOUND_ROOT_ID),
+        NotFoundMode::Fuzzy => navi_router_core::not_found_probe_ids(attempted_path)
+            .into_iter()
+            .find_map(|id| route_component(&id)),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -93,16 +110,39 @@ impl Outlet {
         }
 
         let state = handle.read();
+        // A pending unmatched attempt (set by the not-found effect handler)
+        // renders the mode-selected dedicated 404 in place of the stale
+        // previous route: an unmatched navigation leaves `current_match`
+        // untouched by contract, so the attempt is the only signal.
+        if let Some(attempted) = state.not_found_attempt.clone() {
+            let wrapper = Node::div().id("outlet-not-found-attempt").styles([
+                quoin_ui::StyleCmd::SizeFull,
+                quoin_ui::StyleCmd::Flex,
+                quoin_ui::StyleCmd::FlexCol,
+            ]);
+            return match not_found_constructor_for(&state, &attempted) {
+                Some(constructor) => wrapper.child(constructor()).build(),
+                None => wrapper.child("404 Not Found").build(),
+            };
+        }
         let Some((_params, leaf_node)) = state.current_match.as_ref() else {
-            log::warn!("Outlet: no matching route");
-            return Node::div()
-                .styles([
-                    quoin_ui::StyleCmd::SizeFull,
-                    quoin_ui::StyleCmd::Flex,
-                    quoin_ui::StyleCmd::FlexCol,
-                ])
-                .child("404 Not Found")
-                .build();
+            log::warn!("Outlet: no matching route; rendering not-found fallback");
+            // The attempted pathname wins over the current location: fuzzy
+            // mode renders the scoped 404 for the path the user asked for,
+            // even though an unmatched navigation is not committed.
+            let attempted = state
+                .not_found_attempt
+                .clone()
+                .unwrap_or_else(|| state.current_location().pathname);
+            let wrapper = Node::div().id("outlet-not-found").styles([
+                quoin_ui::StyleCmd::SizeFull,
+                quoin_ui::StyleCmd::Flex,
+                quoin_ui::StyleCmd::FlexCol,
+            ]);
+            return match not_found_constructor_for(&state, &attempted) {
+                Some(constructor) => wrapper.child(constructor()).build(),
+                None => wrapper.child("404 Not Found").build(),
+            };
         };
 
         let leaf_node_id = leaf_node.id.clone();
@@ -120,18 +160,12 @@ impl Outlet {
         let node = &ancestors[depth];
         let constructor = route_component(&node.id);
 
+        // A matched node whose component was never registered renders the
+        // mode-selected dedicated 404 for the current location.
         let not_found_constructor = if constructor.is_some() {
             None
         } else {
-            match state.not_found_mode {
-                NotFoundMode::Root => route_component("__not_found_root__"),
-                NotFoundMode::Fuzzy => state
-                    .route_tree
-                    .ancestors(&leaf_node_id)
-                    .iter()
-                    .rev()
-                    .find_map(|ancestor| route_component(&format!("__not_found_{}", ancestor.id))),
-            }
+            not_found_constructor_for(&state, &state.current_location().pathname)
         };
 
         // The wrapper MUST fill the parent and act as a flex column.
