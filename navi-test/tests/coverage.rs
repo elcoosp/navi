@@ -1571,3 +1571,445 @@ fn test_router_event_from_accessor() {
     );
     assert_eq!(event.to().map(|l| l.pathname.clone()), Some("/to".into()));
 }
+
+// ---------------------------------------------------------------------------
+// Loader cancellation + error boundaries (docs/feature-parity.md, Gap
+// Analysis row "Loaders (async data)": "No error boundaries; loader
+// cancel/abort missing").
+// ---------------------------------------------------------------------------
+
+/// Router options with zero suspense windows: the show/hold timers in this
+/// section resolve instantly under the queued host instead of sleeping for
+/// the 1000/500 ms defaults.
+fn setup_fast() -> (Rc<QueuedHost>, RouterHandle) {
+    setup_fast_with(setup_tree())
+}
+
+fn setup_fast_with(tree: RouteTree) -> (Rc<QueuedHost>, RouterHandle) {
+    let queued = Rc::new(QueuedHost::default());
+    let handle = RouterHandle::new_with_options(
+        Location::new("/"),
+        navi_core::WindowKey(1),
+        Arc::new(tree),
+        RouterOptions {
+            default_pending_ms: 0,
+            default_pending_min_ms: 0,
+            ..RouterOptions::default()
+        },
+        queued.host(),
+    );
+    handle.install_current();
+    (queued, handle)
+}
+
+/// A query whose fetch future never completes on its own: only the
+/// cancellation seam can end the run. The key mirrors the router-built
+/// loader key so cache probes via `get_loader_data` hit the same slot.
+fn pending_query(route: &str) -> rs_query::Query<LoaderOutcome<AnyData>> {
+    rs_query::Query::new(
+        rs_query::QueryKey::new("navi_loader")
+            .with("route", route)
+            .with("params", "null"),
+        || async move {
+            std::future::pending::<()>().await;
+            unreachable!("the pending fetch only ends through cancellation")
+        },
+    )
+}
+
+/// Plan row docs/feature-parity.md, Gap Analysis "Loaders (async data)":
+/// "loader cancel/abort missing". Acceptance: a committed navigation that
+/// leaves a route with an in-flight loader aborts that loader — the fetch
+/// never lands in the cache, the badge returns to `Idle`, and the suspense
+/// cycle the run armed is disarmed (no stuck fallback). The control half
+/// pins that the destination route's own loader still resolves normally.
+#[test]
+fn test_loader_cancelled_on_navigation_depart() {
+    // Tree with every route loader-bearing: `about`'s own loader is the
+    // control that must complete after the departure cancellation.
+    let mut tree = RouteTree::new();
+    let mut home = node("home", "/");
+    home.has_loader = true;
+    tree.add_route(home);
+    let mut about = node("about", "/about");
+    about.has_loader = true;
+    tree.add_route(about);
+    let mut user = node("user", "/users/$id");
+    user.has_loader = true;
+    tree.add_route(user);
+    let (queued, handle) = setup_fast_with(tree);
+    handle.update(|state| {
+        state.register_loader_factory(
+            "user",
+            Arc::new(
+                |_params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    pending_query("user")
+                },
+            ),
+        );
+        state.register_loader_factory(
+            "about",
+            Arc::new(
+                |_params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    rs_query::Query::new(
+                        rs_query::QueryKey::new("navi_loader")
+                            .with("route", "about")
+                            .with("params", "null"),
+                        || async move {
+                            Ok(LoaderOutcome::Data(AnyData::new("about-data".to_string())))
+                        },
+                    )
+                },
+            ),
+        );
+    });
+    handle.update(|state| {
+        state.navigate(Location::new("/users/1"), &NavigateOptions::default());
+    });
+    // The run is registered and in flight (queued, not yet polled).
+    assert_eq!(
+        handle.read().loader_status_for_route("user"),
+        LoaderState::Loading
+    );
+    // Depart: `/users/1` matched `user`, `/about` does not.
+    handle.update(|state| {
+        state.navigate(Location::new("/about"), &NavigateOptions::default());
+    });
+    queued.run_until_parked();
+    assert_eq!(
+        handle.read().loader_status_for_route("user"),
+        LoaderState::Idle,
+        "an aborted run must not be reported as still in flight"
+    );
+    assert!(
+        handle.read().get_loader_data::<UserRoute>().is_none(),
+        "an aborted run must never land its (never-produced) data"
+    );
+    assert!(
+        !handle.read().suspense_fallback_visible(),
+        "the aborted run must leave its suspense cycle"
+    );
+
+    // Control: the destination route's loader completes normally.
+    assert_eq!(
+        handle.read().loader_status_for_route("about"),
+        LoaderState::Ready,
+        "a loader whose route stays matched must complete normally"
+    );
+    // Departing again and re-entering the same route spawns fresh runs.
+    handle.update(|state| {
+        state.navigate(Location::new("/"), &NavigateOptions::default());
+    });
+    queued.run_until_parked();
+    handle.update(|state| {
+        state.navigate(Location::new("/about"), &NavigateOptions::default());
+    });
+    queued.run_until_parked();
+    assert_eq!(
+        handle.read().loader_status_for_route("about"),
+        LoaderState::Ready,
+        "re-entering a route re-runs its loader to completion"
+    );
+    assert_eq!(
+        handle.read().get_loader_data::<UserRoute>(),
+        None,
+        "the aborted run's cache slot stays empty after unrelated runs"
+    );
+}
+
+/// Plan row docs/feature-parity.md, Gap Analysis "Loaders (async data)":
+/// the abort must also be an explicit knob, not only an implicit
+/// navigation-side effect. `cancel_pending_loaders` aborts every in-flight
+/// run and reports how many it stopped; a second call finds nothing.
+#[test]
+fn test_cancel_pending_loaders_knob() {
+    let (queued, handle) = setup_fast();
+    handle.update(|state| {
+        state.register_loader_factory(
+            "user",
+            Arc::new(
+                |_params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    pending_query("user")
+                },
+            ),
+        );
+    });
+    handle.update(|state| {
+        state.navigate(Location::new("/users/1"), &NavigateOptions::default());
+    });
+    assert_eq!(
+        handle.read().loader_status_for_route("user"),
+        LoaderState::Loading
+    );
+    handle.update(|state| {
+        assert_eq!(state.cancel_pending_loaders(), 1);
+        assert_eq!(state.cancel_pending_loaders(), 0, "no double abort");
+    });
+    queued.run_until_parked();
+    assert_eq!(
+        handle.read().loader_status_for_route("user"),
+        LoaderState::Idle
+    );
+    assert!(handle.read().get_loader_data::<UserRoute>().is_none());
+    // The knob is repeatable: a fresh run spawns and aborts the same way.
+    handle.update(|state| {
+        state.navigate(Location::new("/users/2"), &NavigateOptions::default());
+    });
+    handle.update(|state| {
+        assert_eq!(state.cancel_pending_loaders(), 1);
+    });
+    queued.run_until_parked();
+    assert_eq!(
+        handle.read().loader_status_for_route("user"),
+        LoaderState::Idle
+    );
+}
+
+/// Plan row docs/feature-parity.md, Gap Analysis "Loaders (async data)":
+/// "No error boundaries". Acceptance: when a loader in the matched chain
+/// fails, `RouterState::current_loader_error` surfaces the (leaf-first)
+/// failure and `ErrorBoundary::build` renders the error slot with the
+/// message instead of the child; a healthy chain renders the child.
+#[test]
+fn test_error_boundary_renders_loader_error() {
+    let (queued, handle) = setup_fast();
+    handle.update(|state| {
+        state.register_loader_factory(
+            "home",
+            Arc::new(
+                |_params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    rs_query::Query::new(
+                        rs_query::QueryKey::new("navi_loader")
+                            .with("route", "home")
+                            .with("params", "null"),
+                        || async move { Err(rs_query::QueryError::Network("db down".to_string())) },
+                    )
+                },
+            ),
+        );
+    });
+    handle.update(|state| {
+        state.navigate(Location::new("/"), &NavigateOptions::default());
+    });
+    queued.run_until_parked();
+    match handle.read().loader_status_for_route("home") {
+        LoaderState::Error(msg) => assert!(msg.contains("db down")),
+        other => panic!("expected Error(\"…\"), got {other:?}"),
+    }
+    let state = handle.read();
+    let err = state
+        .current_loader_error()
+        .expect("the failed chain loader must surface");
+    assert_eq!(err.route_id, "home");
+    assert!(err.message.contains("db down"));
+
+    let rendered = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+    let error_sink = Arc::clone(&rendered);
+    let child_sink = Arc::clone(&rendered);
+    let built = ErrorBoundary::new(
+        move || {
+            child_sink.lock().expect("sink").push("child");
+            Node::div().build()
+        },
+        move |err: &LoaderError<'_>| {
+            error_sink.lock().expect("sink").push("error");
+            Node::div()
+                .child(Node::text(format!(
+                    "Failed: {} ({})",
+                    err.message, err.route_id
+                )))
+                .build()
+        },
+    )
+    .build();
+    drop(built);
+    let calls = rendered.lock().expect("sink").clone();
+    assert!(
+        calls.contains(&"error"),
+        "the boundary must render the error slot on a failed chain loader"
+    );
+    assert!(
+        !calls.contains(&"child"),
+        "the child must not render while the chain loader is failed"
+    );
+    // `err` borrows `state`; the guard outlives both asserts above.
+    drop(state);
+}
+
+/// Plan row docs/feature-parity.md, Gap Analysis "Loaders (async data)":
+/// an error boundary without a reset path is a dead end — `retry_errored_
+/// loaders` re-runs the failed chain loader and the boundary renders the
+/// child again once data lands.
+#[test]
+fn test_retry_errored_loader_recovers() {
+    let (queued, handle) = setup_fast();
+    let healthy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let healthy_factory = Arc::clone(&healthy);
+    handle.update(move |state| {
+        state.register_loader_factory(
+            "home",
+            Arc::new(
+                move |_params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    let healthy = Arc::clone(&healthy_factory);
+                    rs_query::Query::new(
+                        rs_query::QueryKey::new("navi_loader")
+                            .with("route", "home")
+                            .with("params", "null"),
+                        move || {
+                            let healthy = Arc::clone(&healthy);
+                            async move {
+                                if healthy.load(Ordering::SeqCst) {
+                                    Ok(LoaderOutcome::Data(AnyData::new("recovered".to_string())))
+                                } else {
+                                    Err(rs_query::QueryError::Network("db down".to_string()))
+                                }
+                            }
+                        },
+                    )
+                },
+            ),
+        );
+    });
+    handle.update(|state| {
+        state.navigate(Location::new("/"), &NavigateOptions::default());
+    });
+    queued.run_until_parked();
+    assert!(matches!(
+        handle.read().loader_status_for_route("home"),
+        LoaderState::Error(_)
+    ));
+    // Retry while the cause persists: the run re-executes and fails again.
+    handle.update(|state| {
+        assert_eq!(state.retry_errored_loaders(), 1);
+    });
+    assert_eq!(
+        handle.read().loader_status_for_route("home"),
+        LoaderState::Loading
+    );
+    queued.run_until_parked();
+    assert!(matches!(
+        handle.read().loader_status_for_route("home"),
+        LoaderState::Error(_)
+    ));
+    // Cause clears; the retry recovers end to end.
+    healthy.store(true, Ordering::SeqCst);
+    handle.update(|state| {
+        assert_eq!(state.retry_errored_loaders(), 1);
+    });
+    assert_eq!(
+        handle.read().loader_status_for_route("home"),
+        LoaderState::Loading
+    );
+    queued.run_until_parked();
+    assert_eq!(
+        handle.read().loader_status_for_route("home"),
+        LoaderState::Ready
+    );
+    assert_eq!(
+        handle.read().get_loader_data::<HomeRoute>(),
+        Some("recovered".to_string())
+    );
+    assert!(
+        handle.read().current_loader_error().is_none(),
+        "a recovered chain has no loader error"
+    );
+    let rendered = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+    let error_sink = Arc::clone(&rendered);
+    let child_sink = Arc::clone(&rendered);
+    let built = ErrorBoundary::new(
+        move || {
+            child_sink.lock().expect("sink").push("child");
+            Node::div().build()
+        },
+        move |_| {
+            error_sink.lock().expect("sink").push("error");
+            Node::div().build()
+        },
+    )
+    .build();
+    drop(built);
+    let calls = rendered.lock().expect("sink").clone();
+    assert!(
+        calls.contains(&"child"),
+        "a recovered chain renders the child"
+    );
+    assert!(!calls.contains(&"error"));
+}
+
+/// A retry is itself cancellable: departing the route while a retried run
+/// is in flight aborts it like any navigation-spawned run; unmatched or
+/// factory-less routes never retry.
+#[test]
+fn test_retry_run_participates_in_cancellation() {
+    let (queued, handle) = setup_fast();
+    handle.update(|state| {
+        state.register_loader_factory(
+            "home",
+            Arc::new(
+                |_params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    rs_query::Query::new(
+                        rs_query::QueryKey::new("navi_loader")
+                            .with("route", "home")
+                            .with("params", "null"),
+                        || async move { Err(rs_query::QueryError::Network("db down".to_string())) },
+                    )
+                },
+            ),
+        );
+    });
+    handle.update(|state| {
+        state.navigate(Location::new("/"), &NavigateOptions::default());
+    });
+    queued.run_until_parked();
+    assert!(matches!(
+        handle.read().loader_status_for_route("home"),
+        LoaderState::Error(_)
+    ));
+    // Swap in a never-completing factory, retry, then depart mid-run.
+    handle.update(|state| {
+        state.register_loader_factory(
+            "home",
+            Arc::new(
+                |_params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    pending_query("home")
+                },
+            ),
+        );
+    });
+    handle.update(|state| {
+        assert!(
+            state.retry_loader("home"),
+            "the errored chain route retries"
+        );
+    });
+    assert_eq!(
+        handle.read().loader_status_for_route("home"),
+        LoaderState::Loading
+    );
+    handle.update(|state| {
+        state.navigate(Location::new("/about"), &NavigateOptions::default());
+    });
+    queued.run_until_parked();
+    assert_eq!(
+        handle.read().loader_status_for_route("home"),
+        LoaderState::Idle,
+        "the aborted retry run is not in flight"
+    );
+    assert!(handle.read().get_loader_data::<HomeRoute>().is_none());
+    // Factory-less and unmatched ids never retry.
+    handle.update(|state| {
+        assert!(!state.retry_loader("about"));
+        assert!(!state.retry_loader("missing-route"));
+    });
+}
+
+/// Without a router installed, the boundary is inert and renders the child.
+#[test]
+fn test_error_boundary_without_router_renders_child() {
+    let built = ErrorBoundary::new(
+        || Node::div().child(Node::text("child")).build(),
+        |_| Node::div().child(Node::text("error")).build(),
+    )
+    .build();
+    drop(built);
+}
