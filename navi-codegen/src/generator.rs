@@ -84,6 +84,25 @@ pub fn generate_route_tree(config: &NaviConfig) -> Result<String> {
             None => format!("{mod_ident}::{route_type}::register();\n"),
         };
         register_calls.push_str(&register_line);
+
+        // `$` not-found routes additionally register their component under
+        // the dedicated not-found scope id so the outlet can render them
+        // per `NotFoundMode` (plan Phase 1.7).
+        if route.is_not_found() {
+            let scope_id = navi_router_core::not_found_registry_id(&route.route_pattern);
+            let scope_expr = if scope_id == navi_router_core::NOT_FOUND_ROOT_ID {
+                "navi_router::NOT_FOUND_ROOT_ID".to_string()
+            } else {
+                format!("\"{scope_id}\"")
+            };
+            let nf_line =
+                format!("{mod_ident}::{route_type}::register_not_found_component({scope_expr});\n");
+            let nf_line = match &route.cfg_feature {
+                Some(feature) => format!("#[cfg(feature = \"{feature}\")] {nf_line}"),
+                None => nf_line,
+            };
+            register_calls.push_str(&nf_line);
+        }
     }
 
     let module_decls_str = module_decls
@@ -163,6 +182,37 @@ mod tests {
         assert!(out.contains("first::T::register();"));
         assert!(out.contains("pub fn build_route_tree() -> navi_router::RouteTree"));
         assert!(out.contains("pub fn register_routes()"));
+    }
+
+    #[test]
+    fn test_generate_registers_not_found_scope_ids() {
+        let root = temp_root("notfound");
+        fs::write(
+            root.join("src/routes/$.rs"),
+            "define_route!(GlobalNotFound, path: \"/*\");",
+        )
+        .expect("write");
+        fs::create_dir_all(root.join("src/routes/users")).expect("mkdir");
+        fs::write(
+            root.join("src/routes/users/$.rs"),
+            "define_route!(UsersNotFound, path: \"/users/*\");",
+        )
+        .expect("write");
+        let config = config_for(&root);
+        let out = generate_route_tree(&config).expect("ok");
+        // The root `$.rs` registers the global dedicated 404; the scoped one
+        // registers under its path-prefix scope so the outlet's fuzzy probe
+        // can find it.
+        assert!(
+            out.contains(
+                "GlobalNotFound::register_not_found_component(navi_router::NOT_FOUND_ROOT_ID);"
+            ),
+            "global $ route must register under the root scope id: {out}"
+        );
+        assert!(
+            out.contains("UsersNotFound::register_not_found_component(\"__not_found_users\");"),
+            "scoped $ route must register under its path-prefix scope id: {out}"
+        );
     }
 
     #[test]
