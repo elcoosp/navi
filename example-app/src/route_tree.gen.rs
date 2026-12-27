@@ -22,7 +22,9 @@
 #[path = "routes/lifecycle.rs"] pub mod lifecycle;
 #[path = "routes/login.rs"] pub mod login;
 #[path = "routes/meta.rs"] pub mod meta;
-#[path = "routes/posts.rs"] pub mod posts;
+#[path = "routes/posts/$id.rs"] pub mod posts_param_id;
+#[path = "routes/posts/index.rs"] pub mod posts_index;
+#[path = "routes/posts/mod.rs"] pub mod posts;
 #[path = "routes/scroll.rs"] pub mod scroll;
 #[path = "routes/settings.rs"] pub mod settings;
 #[path = "routes/users/$.rs"] pub mod users_splat;
@@ -95,12 +97,6 @@ let mut tree = navi_router::RouteTree::new();
 
     {
         let mut node = meta::MetaDemoRoute::build_node();
-        node.parent = Some("RootRoute".into());
-        tree.add_route(node);
-    }
-
-    {
-        let mut node = posts::PostsRoute::build_node();
         node.parent = Some("RootRoute".into());
         tree.add_route(node);
     }
@@ -184,6 +180,24 @@ let mut tree = navi_router::RouteTree::new();
     }
 
     {
+        let mut node = posts_param_id::PostsParamIdRoute::build_node();
+        node.parent = Some("PostsRoute".into());
+        tree.add_route(node);
+    }
+
+    {
+        let mut node = posts_index::PostsIndexRoute::build_node();
+        node.parent = Some("PostsRoute".into());
+        tree.add_route(node);
+    }
+
+    {
+        let mut node = posts::PostsRoute::build_node();
+        node.parent = Some("RootRoute".into());
+        tree.add_route(node);
+    }
+
+    {
         let mut node = users_splat::UsersNotFoundRoute::build_node();
         node.parent = Some("RootRoute".into());
         tree.add_route(node);
@@ -257,7 +271,6 @@ index::IndexRoute::register();
 lifecycle::LifecycleRoute::register();
 login::LoginRoute::register();
 meta::MetaDemoRoute::register();
-posts::PostsRoute::register();
 scroll::ScrollRoute::register();
 settings::SettingsRoute::register();
 marketing_pricing::MarketingPricingRoute::register();
@@ -273,6 +286,9 @@ dashboard::DashboardRoute::register();
 dashboard_settings::DashboardSettingsRoute::register();
 docs_splat::DocsRoute::register();
 docs_splat::DocsRoute::register_not_found_component("__not_found_docs");
+posts_param_id::PostsParamIdRoute::register();
+posts_index::PostsIndexRoute::register();
+posts::PostsRoute::register();
 users_splat::UsersNotFoundRoute::register();
 users_splat::UsersNotFoundRoute::register_not_found_component("__not_found_users");
 users_param_id::UsersParamIdRoute::register();
