@@ -193,12 +193,29 @@ fn loader_factory_impl(name: &Ident, args: &RouteArgs) -> (bool, TokenStream2) {
         .clone()
         .unwrap_or_else(|| syn::parse_quote! { std::time::Duration::from_secs(300) });
     let params_ty = &args.params_ty;
+    // `loaderDeps` (plan Phase 1.4): a tracked-deps route extends its cache
+    // key with the deps JSON derived from the navigation's search value,
+    // mirroring `RouterState::build_loader_key` on the accessor side so
+    // `get_loader_data`/`get_loader_state` read the same key the spawn
+    // path writes.
+    let deps_key_stmt = args.loader_deps.as_ref().map_or(quote! {}, |dep_expr| {
+        quote! {
+            let key = {
+                let deps_json = (#dep_expr)(search);
+                if deps_json.is_null() {
+                    key
+                } else {
+                    key.with("deps", serde_json::to_string(&deps_json).unwrap_or_default())
+                }
+            };
+        }
+    });
     let factory = quote! {
         pub fn loader_factory() -> std::sync::Arc<
-            dyn Fn(&std::collections::HashMap<String, String>) -> ::rs_query::Query<::navi_router::LoaderOutcome<::navi_router::AnyData>>
+            dyn Fn(&std::collections::HashMap<String, String>, &::serde_json::Value) -> ::rs_query::Query<::navi_router::LoaderOutcome<::navi_router::AnyData>>
             + Send + Sync
         > {
-            std::sync::Arc::new(move |params_map: &std::collections::HashMap<String, String>| {
+            std::sync::Arc::new(move |params_map: &std::collections::HashMap<String, String>, search: &::serde_json::Value| {
                 let params: #params_ty = if std::any::TypeId::of::<#params_ty>() == std::any::TypeId::of::<()>() {
                     serde_json::from_value(serde_json::Value::Null).unwrap()
                 } else {
@@ -211,6 +228,7 @@ fn loader_factory_impl(name: &Ident, args: &RouteArgs) -> (bool, TokenStream2) {
                 let key = ::rs_query::QueryKey::new("navi_loader")
                     .with("route", <#name as ::navi_router::RouteDef>::name())
                     .with("params", serde_json::to_string(&params).unwrap());
+                #deps_key_stmt
                 ::rs_query::Query::new(key, move || {
                     let params = params_clone.clone();
                     let loader = loader.clone();
@@ -308,6 +326,28 @@ fn expand(name: &Ident, args: &RouteArgs) -> TokenStream2 {
         },
     };
 
+    // Dedicated not-found registration: the codegen generator calls this
+    // for `$.rs` routes with the scope id derived from their splat pattern
+    // (`navi_router::NOT_FOUND_ROOT_ID` or `__not_found_<scope>`); manual
+    // registrations can call it with any scope id. No component -> no-op.
+    let not_found_registration = if let Some(node_expr) = &args.node_constructor {
+        quote! {
+            navi_router::components::register_route_component(scope, #node_expr);
+        }
+    } else if let Some(comp_ty) = &args.component {
+        quote! {
+            navi_router::components::register_route_component(scope, || {
+                ::quoin_ui_gpui::custom_element(|| {
+                    ::gpui::IntoElement::into_any_element(#comp_ty)
+                })
+            });
+        }
+    } else {
+        quote! {
+            let _ = scope;
+        }
+    };
+
     quote! {
         pub struct #name;
 
@@ -355,6 +395,14 @@ fn expand(name: &Ident, args: &RouteArgs) -> TokenStream2 {
             pub fn register() {
                 #component_registration
                 #register_loader_call
+            }
+
+            /// Register this route's component under a dedicated not-found
+            /// scope id (the global `navi_router::NOT_FOUND_ROOT_ID` or a
+            /// `__not_found_<scope>` id; see `NotFoundMode` rendering).
+            /// No-op for routes without a `component:`/`node:` argument.
+            pub fn register_not_found_component(scope: &'static str) {
+                #not_found_registration
             }
         }
     }
