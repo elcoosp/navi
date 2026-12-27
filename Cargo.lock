@@ -4805,6 +4805,7 @@ dependencies = [
  "navi-macros",
  "navi-router",
  "navi-router-core",
+ "quoin-core",
  "quoin-ui",
  "rs-query",
  "serde",
