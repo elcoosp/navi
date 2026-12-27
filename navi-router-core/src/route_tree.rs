@@ -487,8 +487,9 @@ impl RouteTree {
     }
 
     /// Structural sanity check: every parent must exist, every route must be
-    /// reachable from the root via `parent` links, and patterns must be unique
-    /// among routes of the same kind (layout/index overlaps are legitimate).
+    /// reachable from the root via `parent` links, and a pattern must not be
+    /// claimed by more than one non-layout route (layouts may stack freely;
+    /// layout/index overlaps are legitimate).
     ///
     /// # Errors
     /// Returns the first [`RouteTreeError`] found (unknown parent, parent
@@ -544,12 +545,16 @@ impl RouteTree {
         }
         for (pattern, ids) in by_pattern {
             if ids.len() > 1 {
-                let kinds: Vec<bool> = ids
+                // Layouts may stack freely on one pattern (root + pathless
+                // layouts + the index are the normal nesting model); the
+                // pattern is only contested when two non-layout routes
+                // (pages / indexes / not-found handlers) claim it.
+                let non_layouts = ids
                     .iter()
-                    .filter_map(|id| self.nodes.get(*id).map(|n| n.is_layout))
-                    .collect();
-                // Layout + page sharing a pattern is the normal nesting model.
-                if !(kinds.len() == 2 && kinds[0] != kinds[1]) {
+                    .filter_map(|id| self.nodes.get(*id))
+                    .filter(|node| !node.is_layout)
+                    .count();
+                if non_layouts > 1 {
                     return Err(RouteTreeError::DuplicatePattern {
                         pattern: pattern.to_string(),
                         route_ids: ids.into_iter().map(str::to_string).collect(),
