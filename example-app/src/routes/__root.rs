@@ -46,7 +46,9 @@ impl RenderOnce for RootLayout {
                     .child(NodeElement(Link::new("/meta").child("🏷️ Meta").build()))
                     .child(NodeElement(Link::new("/context").child("📦 Context").build()))
                     .child(NodeElement(Link::new("/profile").child("👤 Profile (pathless)").build()))
-                    .child(NodeElement(Link::new("/nonexistent").child("❌ 404 Test").build())),
+                    .child(NodeElement(Link::new("/nonexistent").child("❌ 404 Test").build()))
+                    .child(NodeElement(Link::new("/dashboard/missing").child("📉 Scoped 404").build()))
+                    .child(NodeElement(Link::new("/posts?page=1").child("📄 Posts").build())),
             )
             .child(div().flex_1().p_4().child(NodeElement(Outlet::new().build())))
     }
