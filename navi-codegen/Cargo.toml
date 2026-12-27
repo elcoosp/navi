@@ -21,6 +21,9 @@ walkdir = "2.5"
 anyhow = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+# Shared dedicated-not-found registry id scheme (`not_found_registry_id`)
+# so generated registrations and the outlet probe agree.
+navi-router-core = { path = "../navi-router-core" }
 
 # Inherit the workspace lint policy (pedantic clippy, no unsafe).
 [lints]
