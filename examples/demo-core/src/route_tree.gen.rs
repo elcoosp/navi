@@ -4,6 +4,7 @@
 #[path = "routes/$.rs"] pub mod splat;
 #[path = "routes/__root.rs"] pub mod _root;
 #[path = "routes/about.rs"] pub mod about;
+#[path = "routes/error_demo.rs"] pub mod error_demo;
 #[path = "routes/guarded.rs"] pub mod guarded;
 #[path = "routes/index.rs"] pub mod index;
 #[path = "routes/search.rs"] pub mod search;
@@ -28,6 +29,12 @@ let mut tree = navi_router::RouteTree::new();
 
     {
         let mut node = about::AboutRoute::build_node();
+        node.parent = Some("RootRoute".into());
+        tree.add_route(node);
+    }
+
+    {
+        let mut node = error_demo::ErrorDemoRoute::build_node();
         node.parent = Some("RootRoute".into());
         tree.add_route(node);
     }
@@ -68,8 +75,10 @@ let mut tree = navi_router::RouteTree::new();
 /// Register all route components and loaders.
 pub fn register_routes() {
 splat::GlobalNotFoundRoute::register();
+splat::GlobalNotFoundRoute::register_not_found_component(navi_router::NOT_FOUND_ROOT_ID);
 _root::RootRoute::register();
 about::AboutRoute::register();
+error_demo::ErrorDemoRoute::register();
 guarded::GuardedRoute::register();
 index::IndexRoute::register();
 search::SearchRoute::register();
