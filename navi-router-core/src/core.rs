@@ -107,6 +107,17 @@ impl RouterCore {
             self.pending_navigation = None;
             return effects;
         };
+        // Layout loaders run alongside the leaf loader (plan §6 parallel
+        // loaders): every matched ancestor with a loader emits its spawn
+        // first, all in one batch the adapter drives concurrently.
+        for ancestor in self.route_tree.ancestors(&matched_node.id) {
+            if ancestor.id != matched_node.id && ancestor.has_loader {
+                effects.push(NavigationEffect::SpawnLoader {
+                    route_id: ancestor.id.clone(),
+                    params: params.clone(),
+                });
+            }
+        }
         if matched_node.has_loader {
             effects.push(NavigationEffect::SpawnLoader {
                 route_id: matched_node.id.clone(),
@@ -356,6 +367,58 @@ mod tests {
             NavigationEffect::SpawnLoader { ref route_id, .. } if route_id == "data"
         ));
         assert!(matches!(eff[1], NavigationEffect::NotifyListeners));
+    }
+
+    /// Layout loaders run alongside the leaf loader (plan
+    /// docs/feature-parity.md §6: `routes/posts/$id.rs` demonstrates
+    /// "parallel with `/posts` layout loader"): every node in the matched
+    /// chain with a loader emits `SpawnLoader`, ancestors before the leaf,
+    /// all in one batch so the adapter drives them concurrently.
+    #[test]
+    fn test_navigate_spawns_layout_and_leaf_loaders() {
+        let mut tree = RouteTree::new();
+        let mut layout = node("posts", "/posts");
+        layout.has_loader = true;
+        tree.add_route(layout);
+        let mut leaf = node("posts_param_id", "/posts/$id");
+        leaf.has_loader = true;
+        leaf.parent = Some("posts".into());
+        tree.add_route(leaf);
+        let mut core = RouterCore::new(Location::new("/"), std::sync::Arc::new(tree));
+        let eff = core.navigate(Location::new("/posts/9"), &NavigateOptions::default());
+        let spawn_ids: Vec<&str> = eff
+            .iter()
+            .filter_map(|effect| match effect {
+                NavigationEffect::SpawnLoader { route_id, .. } => Some(route_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            spawn_ids,
+            ["posts", "posts_param_id"],
+            "layout loader must spawn alongside the leaf loader"
+        );
+    }
+
+    /// A layout without a loader does not emit a spawn for itself.
+    #[test]
+    fn test_navigate_skips_loaderless_layout() {
+        let mut tree = RouteTree::new();
+        tree.add_route(node("posts", "/posts"));
+        let mut leaf = node("posts_param_id", "/posts/$id");
+        leaf.has_loader = true;
+        leaf.parent = Some("posts".into());
+        tree.add_route(leaf);
+        let mut core = RouterCore::new(Location::new("/"), std::sync::Arc::new(tree));
+        let eff = core.navigate(Location::new("/posts/9"), &NavigateOptions::default());
+        let spawn_ids: Vec<&str> = eff
+            .iter()
+            .filter_map(|effect| match effect {
+                NavigationEffect::SpawnLoader { route_id, .. } => Some(route_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(spawn_ids, ["posts_param_id"]);
     }
 
     #[test]
