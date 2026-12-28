@@ -55,13 +55,15 @@ jobs:
       - name: Clippy with workspace lints (warnings are errors)
         run: cargo clippy --workspace --all-targets -- -D warnings
       # The four validation integrations are mutually exclusive blanket impls;
-      # lint each configuration separately instead of --all-features.
+      # lint each configuration separately instead of --all-features. The
+      # nexum deep-link integration lives on navi-router only.
       - name: Clippy per optional feature
         run: |
           for feature in validator garde validify valico nested-search; do
             cargo clippy -p navi-router-core --features "$feature" --all-targets -- -D warnings
             cargo clippy -p navi-router --features "$feature" --all-targets -- -D warnings
           done
+          cargo clippy -p navi-router --features nexum --all-targets -- -D warnings
 
   test:
     name: Tests (${{ matrix.os }})
@@ -93,6 +95,7 @@ jobs:
             cargo test -p navi-router-core --features "$feature"
             cargo test -p navi-router --features "$feature"
           done
+          cargo test -p navi-router --features nexum
 
   coverage:
     name: Coverage
@@ -169,6 +172,73 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libxcb1-dev libxkbcommon-x11-dev
       - name: Build example app (debug)
         run: cargo build -p example-app
+
+  examples:
+    name: Example ${{ matrix.example }} (${{ matrix.target }})
+    # The five framework demos under `examples/` are detached workspaces
+    # (one `Cargo.lock` each); the main-workspace jobs above never touch
+    # them, so the README's "Frameworks" table is only honest if CI builds
+    # every host. `--locked` turns a stale lock (dependency resolution
+    # drift against the branch-pinned quoin/floem/xilem git deps) into a
+    # hard failure instead of a silent re-lock.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - example: demo-gpui
+            target: native
+            apt: gpui
+          - example: demo-xilem
+            target: native
+            apt: ""
+          - example: demo-floem
+            target: native
+            apt: ""
+          - example: demo-dioxus
+            target: native
+            apt: gtk
+          - example: demo-leptos
+            target: wasm32-unknown-unknown
+            apt: ""
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Linux dependencies (gpui)
+        if: matrix.apt == 'gpui'
+        run: |
+          for attempt in 1 2 3 4 5; do
+            sudo apt-get update -o Acquire::Retries=3 \
+              && sudo apt-get install -y -o Acquire::Retries=3 libfontconfig1-dev libfreetype6-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+              && break
+            echo "apt-get attempt $attempt failed, retrying in 15s..."
+            sleep 15
+          done
+      - name: Install Linux dependencies (dioxus desktop)
+        if: matrix.apt == 'gtk'
+        run: |
+          for attempt in 1 2 3 4 5; do
+            sudo apt-get update -o Acquire::Retries=3 \
+              && sudo apt-get install -y -o Acquire::Retries=3 libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev \
+              && break
+            echo "apt-get attempt $attempt failed, retrying in 15s..."
+            sleep 15
+          done
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target == 'wasm32-unknown-unknown' && 'wasm32-unknown-unknown' || '' }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: examples/${{ matrix.example }}
+          prefix-key: examples-${{ matrix.example }}
+      - name: Check demo workspace
+        if: matrix.target == 'native'
+        run: cargo check --locked
+        working-directory: examples/${{ matrix.example }}
+      - name: Check demo workspace (wasm32)
+        if: matrix.target == 'wasm32-unknown-unknown'
+        run: cargo check --locked --target wasm32-unknown-unknown
+        working-directory: examples/${{ matrix.example }}
+
 
   docs:
     name: Documentation
