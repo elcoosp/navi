@@ -1146,6 +1146,13 @@ impl RouterState {
         self.pending_navigation.is_some()
     }
 
+    /// Whether navigation blockers are armed (navigations enter the async
+    /// pending-navigation protocol while this is true).
+    #[must_use]
+    pub fn has_blockers(&self) -> bool {
+        !self.blockers.is_empty()
+    }
+
     #[must_use]
     pub fn is_loading(&self) -> bool {
         self.query_client.is_fetching()
