@@ -7,7 +7,9 @@ description = "Navi demo on Floem (quoin floem backend)"
 
 [dependencies]
 navi-demo-core = { path = "../demo-core", features = ["floem"] }
-floem = { git = "https://github.com/lapce/floem", branch = "main" }
+# Same fork-compatible floem pin as `demo-core` (see the comment there):
+# the rev quoin's floem emitter is authored against, not floem main HEAD.
+floem = { git = "https://github.com/lapce/floem", rev = "1351ffb162faeb8be983f1301d718a0d5fb59c27" }
 quoin = { git = "https://github.com/elcoosp/quoin", branch = "main", features = ["floem"] }
 
 # Floem's main branch depends on `muda` (with the `gtk` feature on Linux);
