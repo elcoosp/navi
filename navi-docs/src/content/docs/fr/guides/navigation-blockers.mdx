@@ -24,6 +24,17 @@ L'expression décide si la navigation doit être bloquée : tant que `form.is_di
   des devtools liste les bloqueurs de navigation actuellement actifs.
 </Aside>
 
+## Renvoyer un message personnalisé
+
+Les bloqueurs booléens bloquent silencieusement. Pour montrer à
+l'utilisateur *pourquoi*, un bloqueur à décision renvoie une
+`BlockerDecision` portant un message ; le routeur le conserve dans
+`RouterState::current_blocker_message()` jusqu'à ce que la navigation
+suivante soit validée, et l'onglet **State** des devtools l'affiche dans la
+bandeau de blocage :
+
+<Code lang="rust" code={"use navi_router::{Blocker, BlockerDecision};\n\nlet blocker = Blocker::new_decision(|_from, _to| async move {\n    BlockerDecision::block().with_message(\"Modifications non enregistrées\")\n});\nstate.add_blocker(blocker);"} />
+
 ## Bloqueurs asynchrones
 
 Parce que les bloqueurs protègent contre la perte de données, ils doivent souvent demander d'abord à l'utilisateur. Un bloqueur asynchrone peut attendre cette confirmation avant de laisser la navigation se poursuivre ou l'annuler — par exemple, ouvrir une modale et résoudre après que l'utilisateur a répondu.
