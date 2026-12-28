@@ -2697,6 +2697,7 @@ name = "navi-codegen"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "navi-router-core",
  "regex",
  "serde",
  "serde_json",
