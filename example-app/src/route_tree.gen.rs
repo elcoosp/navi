@@ -26,6 +26,7 @@
 #[path = "routes/posts/index.rs"] pub mod posts_index;
 #[path = "routes/posts/mod.rs"] pub mod posts;
 #[path = "routes/scroll.rs"] pub mod scroll;
+#[path = "routes/search_defaults.rs"] pub mod search_defaults;
 #[path = "routes/settings.rs"] pub mod settings;
 #[path = "routes/users/$.rs"] pub mod users_splat;
 #[path = "routes/users/$id.rs"] pub mod users_param_id;
@@ -103,6 +104,12 @@ let mut tree = navi_router::RouteTree::new();
 
     {
         let mut node = scroll::ScrollRoute::build_node();
+        node.parent = Some("RootRoute".into());
+        tree.add_route(node);
+    }
+
+    {
+        let mut node = search_defaults::SearchDefaultsRoute::build_node();
         node.parent = Some("RootRoute".into());
         tree.add_route(node);
     }
@@ -272,6 +279,7 @@ lifecycle::LifecycleRoute::register();
 login::LoginRoute::register();
 meta::MetaDemoRoute::register();
 scroll::ScrollRoute::register();
+search_defaults::SearchDefaultsRoute::register();
 settings::SettingsRoute::register();
 marketing_pricing::MarketingPricingRoute::register();
 _auth::AuthLayoutRoute::register();
