@@ -260,6 +260,18 @@ define_route!(
     stale_time: Duration::from_secs(60),
     gc_time: Duration::from_secs(300),
     meta: { /* custom metadata */ },
+    // `defaultSearch`: fills every param missing from the incoming URL
+    // at navigate time (the caller's params always win; ancestors fill
+    // first, so deeper routes win for the same key).
+    default_search: serde_json::json!({ "page": 1, "sort": "asc" }),
+    // Search middleware: runs on the committed search value at navigate
+    // time — after defaults merge, before loaders, `use_search!` and the
+    // devtools timeline observe it. Ancestors run before the leaf.
+    search_middleware: |search: &mut serde_json::Value| {
+        if let Some(obj) = search.as_object_mut() {
+            obj.remove("debug");
+        }
+    },
     node: my_node,          // framework-agnostic quoin_ui::Node UI
 );
 ```
