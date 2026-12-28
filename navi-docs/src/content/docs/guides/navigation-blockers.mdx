@@ -24,6 +24,16 @@ The expression decides whether navigation should be blocked: while `form.is_dirt
   currently active navigation blockers.
 </Aside>
 
+## Return a custom message
+
+Bool-style blockers block silently. When the user should see *why*, a
+decision blocker returns a `BlockerDecision` carrying a message; the router
+keeps it in `RouterState::current_blocker_message()` until the next
+navigation commits, and the devtools **State** tab shows it in the blocked
+banner:
+
+<Code lang="rust" code={"use navi_router::{Blocker, BlockerDecision};\n\nlet blocker = Blocker::new_decision(|_from, _to| async move {\n    BlockerDecision::block().with_message(\"You have unsaved changes\")\n});\nstate.add_blocker(blocker);"} />
+
 ## Async blockers
 
 Because blockers guard against data loss, they often need to ask the user first. An async blocker can await that confirmation before it lets the navigation proceed or cancels it — for example, opening a modal and resolving after the user answers.
