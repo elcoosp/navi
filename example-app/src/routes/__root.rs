@@ -67,6 +67,7 @@ impl RenderOnce for RootLayout {
                     .child(NodeElement(Link::new("/awaited").child("⏳ Awaited").build()))
                     .child(NodeElement(Link::new("/meta").child("🏷️ Meta").build()))
                     .child(NodeElement(Link::new("/context").child("📦 Context").build()))
+                    .child(NodeElement(Link::new("/search-defaults").child("🔍 Search defaults").build()))
                     .child(NodeElement(Link::new("/profile").child("👤 Profile (pathless)").build()))
                     .child(NodeElement(Link::new("/nonexistent").child("❌ 404 Test").build()))
                     .child(NodeElement(Link::new("/dashboard/missing").child("📉 Scoped 404").build()))
