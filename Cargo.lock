@@ -4763,9 +4763,11 @@ version = "0.2.0"
 dependencies = [
  "chrono",
  "criterion",
+ "futures",
  "log",
  "navi-core",
  "navi-router-core",
+ "nexum-core",
  "parking_lot 0.13.0",
  "quoin-core",
  "quoin-ui",
@@ -4826,6 +4828,16 @@ name = "new_debug_unreachable"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
+
+[[package]]
+name = "nexum-core"
+version = "0.3.0"
+source = "git+https://github.com/elcoosp/nexum?branch=main#8b898e1f2d2db79dd60a770e1bd23f4b1ac52c0a"
+dependencies = [
+ "async-channel",
+ "thiserror 2.0.21",
+ "url",
+]
 
 [[package]]
 name = "no_std_io2"
