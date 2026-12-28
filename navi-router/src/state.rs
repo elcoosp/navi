@@ -360,6 +360,13 @@ pub struct RouterState {
     /// knob. A run's entry is removed when it completes or is aborted; the
     /// generation guards against an older run retiring a newer run's entry.
     inflight_loaders: FxHashMap<String, (rs_query::CancellationToken, u64)>,
+    /// Latest loader-run generation spawned per route id. A finishing run
+    /// may write its route's badge only while this still records its own
+    /// generation — a superseded run (invalidate aborted it and spawned a
+    /// replacement) must not clobber the replacement's badge when its
+    /// cancellation cleanup drains late. Entries are bounded by the number
+    /// of routes that ever registered a loader factory.
+    loader_run_gens: FxHashMap<String, u64>,
     /// Monotonic loader-run id backing the generation guard above.
     loader_run_seq: u64,
     /// Framework-agnostic host seam (repaint + UI-thread spawn).
@@ -630,6 +637,7 @@ impl RouterState {
             loader_key_cache_unit: OnceCell::new(),
             loader_key_cache_params: OnceCell::new(),
             inflight_loaders: FxHashMap::default(),
+            loader_run_gens: FxHashMap::default(),
             loader_run_seq: 0,
         };
         state.refresh_match_caches();
@@ -1375,6 +1383,44 @@ impl RouterState {
         aborted
     }
 
+    /// Invalidates and re-runs the active loaders
+    /// (docs/feature-parity.md, Gap Analysis row "Navigator (programmatic
+    /// nav)": "`preload` exists but no abort; no `invalidate`"). Every
+    /// route in the currently matched chain with a registered loader
+    /// factory gets its cache entry marked stale through rs-query
+    /// (`QueryClient::invalidate_queries`, notifying cache subscribers)
+    /// and a fresh run spawned — the fresh data lands through the normal
+    /// `LoaderOutcome` path and clears the stale flag. An in-flight run of
+    /// the route is aborted first so the fresh run is the only writer of
+    /// the cache key, and the stale run's late cancellation cleanup is
+    /// barred from the fresh run's badge (see [`Self::run_owns_badge`]).
+    /// Routes without a factory (or with no match) are skipped. Returns
+    /// the number of loaders invalidated and re-run.
+    pub fn invalidate(&mut self) -> usize {
+        let Some((params, _)) = self.current_match.clone() else {
+            return 0;
+        };
+        let chain = self.matched_ancestor_ids();
+        let search = self.core.history().current_ref().search.clone();
+        let mut invalidated = 0usize;
+        for route_id in chain {
+            let Some(factory) = self.loader_factories.get(&route_id) else {
+                continue;
+            };
+            // The factory is the key authority (it bakes in the
+            // `loader_deps` segment), so the stale mark covers exactly the
+            // cache entry the fresh run writes. The same query re-runs, so
+            // the factory executes once per invalidated loader.
+            let query = factory(&params, &search);
+            let key = query.key.clone();
+            self.cancel_loader(&route_id);
+            self.query_client.invalidate_queries(&key);
+            invalidated += 1;
+            self.spawn_query_run(&route_id, query);
+        }
+        invalidated
+    }
+
     /// Removes the registry entry for `route_id` when it still belongs to
     /// run `run_gen`: a finished older run must not retire a newer run's
     /// entry (same route re-navigated or retried mid-flight).
@@ -1386,6 +1432,21 @@ impl RouterState {
         {
             self.inflight_loaders.remove(route_id);
         }
+    }
+
+    /// Retires a finished loader run and reports whether the run may still
+    /// write its route's badge: it may while this run is still the latest
+    /// generation spawned for the route. A superseded run — one whose route
+    /// was re-spawned since (invalidate aborts the in-flight run and
+    /// immediately spawns a replacement) — must not clobber the
+    /// replacement's badge when its cancellation cleanup drains late. A run
+    /// aborted without a successor (the explicit cancel knobs, a departure)
+    /// still owns its badge and resets it to `Idle`.
+    fn run_owns_badge(&mut self, route_id: &str, run_gen: u64) -> bool {
+        self.retire_loader_run(route_id, run_gen);
+        self.loader_run_gens
+            .get(route_id)
+            .is_some_and(|entry_gen| *entry_gen == run_gen)
     }
 
     /// Spawns one loader run for `route_id` on the host seam: drives the
@@ -1400,19 +1461,27 @@ impl RouterState {
         let Some(factory) = self.loader_factories.get(route_id) else {
             return;
         };
-        // Devtools §5.1 badge: the loader is in flight from spawn time,
-        // before the queued future ever runs.
-        self.loader_states
-            .insert(route_id.to_string(), LoaderState::Loading);
         // The factory derives the cache key (loaderDeps segment included)
         // from the just-committed search, matching what the typed
         // accessors will build.
         let search = self.core.history().current_ref().search.clone();
         let query = factory(params, &search);
-        let key = query.key.clone();
+        self.spawn_query_run(route_id, query);
+    }
+
+    /// The spawn half of [`Self::spawn_loader_run`] once the query exists:
+    /// callers that already hold a factory-built query (invalidate derives
+    /// the cache key from the same query it re-runs) go through here so
+    /// the factory runs exactly once per run.
+    fn spawn_query_run(&mut self, route_id: &str, query: Query<LoaderOutcome<AnyData>>) {
+        // Devtools §5.1 badge: the loader is in flight from spawn time,
+        // before the queued future ever runs.
+        self.loader_states
+            .insert(route_id.to_string(), LoaderState::Loading);
+        let key = query.key;
         let client = self.query_client.clone();
-        let fetch_fn = query.fetch_fn.clone();
-        let query_options = query.options.clone();
+        let fetch_fn = query.fetch_fn;
+        let query_options = query.options;
         let handle = current_handle_of(self);
         // Cancellation registry: the token is the abort seam; the
         // generation keeps a finished older run from retiring a newer
@@ -1420,6 +1489,7 @@ impl RouterState {
         let token = rs_query::CancellationToken::new();
         self.loader_run_seq += 1;
         let run_gen = self.loader_run_seq;
+        self.loader_run_gens.insert(route_id.to_string(), run_gen);
         self.inflight_loaders
             .insert(route_id.to_string(), (token.clone(), run_gen));
         let badge_route_id = route_id.to_string();
@@ -1442,10 +1512,11 @@ impl RouterState {
                     LoaderOutcome::Data(data) => {
                         client.set_query_data(&key, data, query_options.clone());
                         handle.update(move |state| {
-                            state.retire_loader_run(&badge_route_id, run_gen);
-                            state
-                                .loader_states
-                                .insert(badge_route_id.clone(), LoaderState::Ready);
+                            if state.run_owns_badge(&badge_route_id, run_gen) {
+                                state
+                                    .loader_states
+                                    .insert(badge_route_id.clone(), LoaderState::Ready);
+                            }
                         });
                         handle.refresh();
                     }
@@ -1453,10 +1524,11 @@ impl RouterState {
                         // The loader resolved to a redirect: the route's
                         // run finished cleanly.
                         handle.update(move |state| {
-                            state.retire_loader_run(&badge_route_id, run_gen);
-                            state
-                                .loader_states
-                                .insert(badge_route_id.clone(), LoaderState::Ready);
+                            if state.run_owns_badge(&badge_route_id, run_gen) {
+                                state
+                                    .loader_states
+                                    .insert(badge_route_id.clone(), LoaderState::Ready);
+                            }
                         });
                         let nav = crate::Navigator::from_handle(&handle);
                         nav.push_location(Location::new(&redirect.to));
@@ -1466,11 +1538,13 @@ impl RouterState {
                         // reentrant): record the data, then navigate after
                         // the update closes.
                         let navigate_not_found = handle.update(move |state| {
-                            state.retire_loader_run(&badge_route_id, run_gen);
+                            let owns_badge = state.run_owns_badge(&badge_route_id, run_gen);
                             state.not_found_data = not_found.data;
-                            state
-                                .loader_states
-                                .insert(badge_route_id, LoaderState::Ready);
+                            if owns_badge {
+                                state
+                                    .loader_states
+                                    .insert(badge_route_id, LoaderState::Ready);
+                            }
                             state.current_location().pathname != NOT_FOUND_PATH
                         });
                         if navigate_not_found {
@@ -1481,13 +1555,17 @@ impl RouterState {
                     }
                 },
                 Err(e) if e.is_cancelled() => {
-                    // Aborted run: nothing landed, the badge returns to
-                    // Idle and the registry entry is gone.
+                    // Aborted run: nothing landed; the badge returns to
+                    // Idle and the registry entry is gone — unless a newer
+                    // run already took the route over (invalidate cancels
+                    // and immediately re-spawns), whose badge this stale
+                    // cleanup must not clobber.
                     handle.update(move |state| {
-                        state.retire_loader_run(&badge_route_id, run_gen);
-                        state
-                            .loader_states
-                            .insert(badge_route_id, LoaderState::Idle);
+                        if state.run_owns_badge(&badge_route_id, run_gen) {
+                            state
+                                .loader_states
+                                .insert(badge_route_id, LoaderState::Idle);
+                        }
                     });
                     handle.refresh();
                 }
@@ -1497,10 +1575,11 @@ impl RouterState {
                     let message = e.to_string();
                     log::error!("Loader error for {badge_route_id}: {message}");
                     handle.update(move |state| {
-                        state.retire_loader_run(&badge_route_id, run_gen);
-                        state
-                            .loader_states
-                            .insert(badge_route_id, LoaderState::Error(message));
+                        if state.run_owns_badge(&badge_route_id, run_gen) {
+                            state
+                                .loader_states
+                                .insert(badge_route_id, LoaderState::Error(message));
+                        }
                     });
                     handle.refresh();
                 }
