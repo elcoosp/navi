@@ -2048,6 +2048,9 @@ fn render_state_tab() -> Node {
     let has_blockers = !state.blockers.is_empty();
     let is_blocked = state.is_blocked();
     let pending_navigation = state.pending_navigation.clone();
+    // Message returned by the first blocking decision (docs/feature-parity.md,
+    // "Navigation guards / blockers" row) — shown in the blocked banner.
+    let blocker_message = state.current_blocker_message().map(str::to_string);
     let not_found_mode = state.not_found_mode.clone();
     let default_pending_ms = state.default_pending_ms;
     let default_pending_min_ms = state.default_pending_min_ms;
@@ -2103,6 +2106,15 @@ fn render_state_tab() -> Node {
                                         )),
                                 ),
                         )
+                        .children(blocker_message.map(|message| {
+                            Node::div()
+                                .styles([
+                                    StyleCmd::TextColor(TextColor::Token(ThemeToken::Foreground)),
+                                    StyleCmd::TextSize(11.0),
+                                ])
+                                .child(format!("\"{message}\""))
+                                .build()
+                        }))
                         .child(
                             Node::div()
                                 .styles([StyleCmd::Flex, StyleCmd::ItemsCenter, StyleCmd::Gap(8.0)])
