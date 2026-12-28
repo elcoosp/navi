@@ -70,6 +70,8 @@ struct RouteArgs {
     loader_deps: Option<Expr>,
     context_fn: Option<Expr>,
     meta: Option<Expr>,
+    default_search: Option<Expr>,
+    search_middleware: Option<Expr>,
 }
 
 fn parse_route_args(name: &Ident, fields: Punctuated<Field, Token![,]>) -> syn::Result<RouteArgs> {
@@ -91,6 +93,8 @@ fn parse_route_args(name: &Ident, fields: Punctuated<Field, Token![,]>) -> syn::
     let mut loader_deps: Option<Expr> = None;
     let mut context_fn: Option<Expr> = None;
     let mut meta: Option<Expr> = None;
+    let mut default_search: Option<Expr> = None;
+    let mut search_middleware: Option<Expr> = None;
 
     macro_rules! assign {
         ($field:ident, $key:literal, $slot:ident, $variant:ident) => {
@@ -119,6 +123,8 @@ fn parse_route_args(name: &Ident, fields: Punctuated<Field, Token![,]>) -> syn::
         assign!(field, "loader_deps", loader_deps, Expr);
         assign!(field, "context", context_fn, Expr);
         assign!(field, "meta", meta, Expr);
+        assign!(field, "default_search", default_search, Expr);
+        assign!(field, "search_middleware", search_middleware, Expr);
         if field.key == "loader"
             && let FieldValue::Expr(expr) = field.value
         {
@@ -159,6 +165,8 @@ fn parse_route_args(name: &Ident, fields: Punctuated<Field, Token![,]>) -> syn::
         loader_deps,
         context_fn,
         meta,
+        default_search,
+        search_middleware,
     })
 }
 
@@ -281,6 +289,20 @@ fn expand(name: &Ident, args: &RouteArgs) -> TokenStream2 {
         .as_ref()
         .map(|e| quote! { #e })
         .unwrap_or(quote! { ::std::collections::HashMap::new() });
+    // `defaultSearch` + search middleware (docs/feature-parity.md,
+    // gap-analysis row "Search params (typed)"): the node carries the
+    // default map and the middleware chain; the router resolves both at
+    // navigate time, so the committed location, loader keys and
+    // `use_search!` all observe the same value.
+    let default_search_impl = args
+        .default_search
+        .as_ref()
+        .map(|e| quote! { Some(#e) })
+        .unwrap_or(quote! { None });
+    let search_middlewares_impl = args.search_middleware.as_ref().map_or_else(
+        || quote! { ::std::vec::Vec::new() },
+        |e| quote! { vec![::std::sync::Arc::new(#e)] },
+    );
 
     let (has_loader, loader_factory_impl) = loader_factory_impl(name, args);
     let before_load_impl = before_load_impl(args);
@@ -384,6 +406,8 @@ fn expand(name: &Ident, args: &RouteArgs) -> TokenStream2 {
                     loader_deps: #loader_deps_impl,
                     context_fn: #context_fn_impl,
                     meta: #meta_impl,
+                    default_search: #default_search_impl,
+                    search_middlewares: #search_middlewares_impl,
                 };
                 node
             }
