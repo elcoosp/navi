@@ -87,11 +87,19 @@ impl RouterCore {
 
     pub fn navigate(&mut self, loc: Location, options: &NavigateOptions) -> Vec<NavigationEffect> {
         let matched = self.match_path(&loc.pathname);
+        let loc =
+            self.resolve_navigation_search(loc, matched.as_ref().map(|(_, node)| node.id.as_str()));
         self.navigate_with(loc, options, matched)
     }
 
     /// Navigate using an already-computed match, avoiding a second
     /// route-tree lookup for callers that matched ahead of time.
+    ///
+    /// Search resolution is the caller's job here: this is the shared
+    /// commit path, and the two navigation entries ([`RouterCore::navigate`]
+    /// and [`RouterCore::transact`], plus the adapter's
+    /// `RouterState::navigate`) resolve the search exactly once before
+    /// reaching it — see [`RouteTree::resolve_search`].
     pub fn navigate_with(
         &mut self,
         loc: Location,
@@ -135,6 +143,16 @@ impl RouterCore {
         effects.push(NavigationEffect::NotifyListeners);
         self.pending_navigation = None;
         effects
+    }
+
+    /// Resolve the navigation's search value against the matched chain
+    /// (defaults fill, middlewares run). No-op for unmatched navigations —
+    /// they never commit, so there is nothing to resolve into.
+    fn resolve_navigation_search(&self, mut loc: Location, matched_id: Option<&str>) -> Location {
+        if let Some(id) = matched_id {
+            loc.search = self.route_tree.resolve_search(id, loc.search);
+        }
+        loc
     }
 
     #[must_use]
@@ -233,12 +251,16 @@ impl RouterCore {
             match op {
                 NavOp::Push(loc) => {
                     let matched = self.match_path(&loc.pathname);
+                    let loc = self.resolve_navigation_search(
+                        loc.clone(),
+                        matched.as_ref().map(|(_, node)| node.id.as_str()),
+                    );
                     let options = NavigateOptions {
                         replace: false,
                         ..NavigateOptions::default()
                     };
                     effects.extend(
-                        self.navigate_with(loc.clone(), &options, matched)
+                        self.navigate_with(loc, &options, matched)
                             .into_iter()
                             .filter(|e| !matches!(e, NavigationEffect::NotifyListeners)),
                     );
@@ -246,12 +268,16 @@ impl RouterCore {
                 }
                 NavOp::Replace(loc) => {
                     let matched = self.match_path(&loc.pathname);
+                    let loc = self.resolve_navigation_search(
+                        loc.clone(),
+                        matched.as_ref().map(|(_, node)| node.id.as_str()),
+                    );
                     let options = NavigateOptions {
                         replace: true,
                         ..NavigateOptions::default()
                     };
                     effects.extend(
-                        self.navigate_with(loc.clone(), &options, matched)
+                        self.navigate_with(loc, &options, matched)
                             .into_iter()
                             .filter(|e| !matches!(e, NavigationEffect::NotifyListeners)),
                     );
@@ -305,6 +331,8 @@ mod tests {
             loader_deps: None,
             context_fn: None,
             meta: HashMap::new(),
+            default_search: None,
+            search_middlewares: Vec::new(),
         }
     }
 
@@ -748,5 +776,137 @@ mod tests {
             assert_eq!(core.current_location().pathname, model[cursor]);
             assert_eq!(core.history().len(), model.len());
         }
+    }
+
+    // -------------------------------------------------------------------
+    // Search resolution at navigate time.
+    //
+    // Acceptance: docs/feature-parity.md, gap-analysis row
+    // "Search params (typed)" — "No `defaultSearch`; no `loaderDeps`; no
+    // search middleware applied at navigate time". `loaderDeps` already
+    // landed (§1.4); these tests pin the two remaining nouns:
+    // `default_search` fills missing params on the *committed* location,
+    // and `search_middleware` runs on that committed value at navigate
+    // time — in both the `navigate` and `transact` entries.
+    // -------------------------------------------------------------------
+
+    #[test]
+    fn test_default_search_fills_missing_params_on_commit() {
+        let mut tree = RouteTree::new();
+        let mut page = node("page", "/page");
+        page.default_search = Some(serde_json::json!({ "page": 1, "sort": "asc" }));
+        tree.add_route(page);
+        let mut core = RouterCore::new(Location::new("/"), std::sync::Arc::new(tree));
+
+        // No query string: every default fills in.
+        core.navigate(Location::new("/page"), &NavigateOptions::default());
+        assert_eq!(
+            core.current_location().search,
+            serde_json::json!({ "page": 1, "sort": "asc" }),
+            "committed location carries the route's default search"
+        );
+
+        // Provided params win; only the missing ones fill.
+        core.navigate(Location::new("/page?page=7"), &NavigateOptions::default());
+        assert_eq!(
+            core.current_location().search,
+            serde_json::json!({ "page": 7, "sort": "asc" }),
+            "incoming params win over defaults"
+        );
+    }
+
+    #[test]
+    fn test_search_middleware_runs_at_navigate_time() {
+        let mut tree = RouteTree::new();
+        let mut page = node("page", "/page");
+        page.search_middlewares
+            .push(std::sync::Arc::new(|search: &mut serde_json::Value| {
+                let Some(obj) = search.as_object_mut() else {
+                    return;
+                };
+                // Normalize the param to an i64 and drop the debug param
+                // (the strip-style middleware shape).
+                let coerced = obj.remove("page").map_or(1, |raw| match raw {
+                    serde_json::Value::String(s) => s.parse::<i64>().unwrap_or(1),
+                    serde_json::Value::Number(n) => n.as_i64().unwrap_or(1),
+                    _ => 1,
+                });
+                obj.insert("page".into(), serde_json::json!(coerced));
+                obj.remove("debug");
+            }));
+        tree.add_route(page);
+        let mut core = RouterCore::new(Location::new("/"), std::sync::Arc::new(tree));
+
+        core.navigate(
+            Location::new("/page?page=3&debug=1"),
+            &NavigateOptions::default(),
+        );
+        assert_eq!(
+            core.current_location().search,
+            serde_json::json!({ "page": 3 }),
+            "middleware transforms the committed search at navigate time"
+        );
+
+        // The middleware runs on every navigation, not just the first.
+        core.navigate(Location::new("/page"), &NavigateOptions::default());
+        assert_eq!(
+            core.current_location().search,
+            serde_json::json!({ "page": 1 }),
+            "coercion fallback applies when the param is absent"
+        );
+    }
+
+    #[test]
+    fn test_search_resolution_composes_down_the_matched_chain() {
+        // Root default, leaf default (leaf wins for the same key), parent
+        // middleware before leaf middleware, every step observing the
+        // accumulated value.
+        let mut tree = RouteTree::new();
+        let mut root = node("root", "/");
+        root.default_search = Some(serde_json::json!({ "theme": "dark", "page": 1 }));
+        tree.add_route(root);
+        let mut leaf = node("page", "/page");
+        leaf.parent = Some("root".into());
+        leaf.default_search = Some(serde_json::json!({ "page": 2, "sort": "asc" }));
+        leaf.search_middlewares
+            .push(std::sync::Arc::new(|search: &mut serde_json::Value| {
+                search["order"] = serde_json::json!("parent-ran");
+            }));
+        tree.add_route(leaf);
+        let mut core = RouterCore::new(Location::new("/"), std::sync::Arc::new(tree));
+
+        core.navigate(Location::new("/page"), &NavigateOptions::default());
+        assert_eq!(
+            core.current_location().search,
+            serde_json::json!({
+                "theme": "dark", // root default fills
+                "page": 2,       // leaf default wins over root default
+                "sort": "asc",   // leaf default fills
+                "order": "parent-ran",
+            }),
+            "defaults merge root-to-leaf and middleware chain runs after"
+        );
+    }
+
+    #[test]
+    fn test_transact_resolves_search_like_navigate() {
+        let mut tree = RouteTree::new();
+        let mut page = node("page", "/page");
+        page.default_search = Some(serde_json::json!({ "page": 1 }));
+        tree.add_route(page);
+        let mut core = RouterCore::new(Location::new("/"), std::sync::Arc::new(tree));
+
+        core.transact(&[NavOp::Push(Location::new("/page"))]);
+        assert_eq!(
+            core.current_location().search,
+            serde_json::json!({ "page": 1 }),
+            "transaction pushes carry the resolved search too"
+        );
+        core.transact(&[NavOp::Replace(Location::new("/page?page=9"))]);
+        assert_eq!(
+            core.current_location().search,
+            serde_json::json!({ "page": 9 }),
+            "replace ops resolve with incoming params winning"
+        );
     }
 }
