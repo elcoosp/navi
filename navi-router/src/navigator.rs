@@ -1,4 +1,4 @@
-use crate::state::RouterHandle;
+use crate::state::{RouterHandle, RouterState};
 use crate::{Location, NavOp, NavigateOptions};
 
 /// Imperative navigation API.
@@ -140,6 +140,28 @@ impl Navigator {
         self.handle.update(|state| {
             state.preload_location(&loc);
         });
+    }
+
+    /// Aborts every in-flight navigation loader run
+    /// (docs/feature-parity.md, Gap Analysis row "Navigator (programmatic
+    /// nav)": "`preload` exists but no abort; no `invalidate`"). The
+    /// Navigator surface of [`RouterState::cancel_pending_loaders`]:
+    /// preloads are fire-and-forget by design and never register runs, so
+    /// only navigation/retry runs end here. Returns the number of aborted
+    /// runs.
+    pub fn cancel_pending_loaders(&self) -> usize {
+        self.handle.update(RouterState::cancel_pending_loaders)
+    }
+
+    /// Invalidates and re-runs the active loaders
+    /// (docs/feature-parity.md, Gap Analysis row "Navigator (programmatic
+    /// nav)"): every matched route with a registered loader factory has its
+    /// cache entry marked stale through rs-query and its loader re-run, so
+    /// fresh data lands through the normal loader path. The Navigator
+    /// surface of [`RouterState::invalidate`]. Returns the number of
+    /// loaders invalidated and re-run.
+    pub fn invalidate(&self) -> usize {
+        self.handle.update(RouterState::invalidate)
     }
     fn to_location(&self, path: impl Into<String>) -> Location {
         let path = path.into();
