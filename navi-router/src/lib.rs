@@ -1,9 +1,9 @@
 // Re-export all core types for backward compatibility
 pub use navi_router_core::{
-    Blocker, BlockerId, History, Location, MatchResult, NavOp, NavigateOptions, NavigationEffect,
-    NotFound, Redirect, RouteNode, RoutePattern, RouteTree, RouterCore, ScrollIntoViewOptions,
-    Segment, ValidateSearch, ValidationError, ValidationResult, ViewTransitionOptions, not_found,
-    redirect,
+    Blocker, BlockerDecision, BlockerId, History, Location, MatchResult, NavOp, NavigateOptions,
+    NavigationEffect, NotFound, Redirect, RouteNode, RoutePattern, RouteTree, RouterCore,
+    ScrollIntoViewOptions, Segment, ValidateSearch, ValidationError, ValidationResult,
+    ViewTransitionOptions, not_found, redirect,
 };
 
 // Nested search-param helpers, gated on the `nested-search` feature.
