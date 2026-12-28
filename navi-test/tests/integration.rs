@@ -1270,3 +1270,433 @@ fn test_suspense_boundary_builds_without_router() {
     let node = SuspenseBoundary::new(|| Node::div().build()).build();
     assert!(matches!(node, Node::Div(_)));
 }
+
+// ---------------------------------------------------------------------------
+// Navigator invalidate + abort surface — docs/feature-parity.md,
+// Gap Analysis row "Navigator (programmatic nav)": "`preload` exists but
+// no abort; no `invalidate`". The abort half landed on `RouterState`
+// (cancellation registry); these tests pin the row's remaining nouns on
+// the Navigator surface, the programmatic-nav API the row is about:
+// `Navigator::invalidate` (mark active loaders' cache entries stale and
+// re-run them) and `Navigator::cancel_pending_loaders` (the abort knob).
+// ---------------------------------------------------------------------------
+
+/// Typed route driving the typed-accessor assertions below: mirrors the
+/// tree in [`setup_router`] (`user` route, `/users/$id`). The params stay
+/// a plain map — the typed path exercises the non-unit key branch exactly
+/// like a params struct would (`{"id":"42"}` baked into the cache key).
+type ReloadParams = HashMap<String, String>;
+
+struct ReloadRoute;
+
+impl RouteDef for ReloadRoute {
+    type Params = ReloadParams;
+    type Search = ();
+    type LoaderData = String;
+    fn path() -> &'static str {
+        "/users/$id"
+    }
+    fn name() -> &'static str {
+        "user"
+    }
+}
+
+/// A factory-derivable loader key: real factories bake the matched params
+/// into the key exactly like the router's own typed accessors do, so the
+/// cache slot the run writes is the slot `get_loader_data` reads.
+fn reload_key(params: &HashMap<String, String>) -> rs_query::QueryKey {
+    let params_str = serde_json::to_string(params).unwrap_or_else(|_| "null".to_string());
+    rs_query::QueryKey::new("navi_loader")
+        .with("route", "user")
+        .with("params", params_str)
+}
+
+/// A run whose fetch future never completes on its own: only the
+/// cancellation seam can end it.
+fn pending_reload(params: &HashMap<String, String>) -> rs_query::Query<LoaderOutcome<AnyData>> {
+    let key = reload_key(params);
+    rs_query::Query::new(key, || async move {
+        std::future::pending::<()>().await;
+        unreachable!("the pending fetch only ends through cancellation")
+    })
+}
+
+/// Acceptance: `Navigator::invalidate` re-runs the active loader and the
+/// fresh run's data lands over the stale value. First pin of the row's
+/// `invalidate` noun.
+#[test]
+fn test_navigator_invalidate_reruns_active_loaders() {
+    let (queued, handle) = setup_router();
+    let fetches = Arc::new(AtomicUsize::new(0));
+    let fetch_counter = Arc::clone(&fetches);
+    handle.update(move |state| {
+        state.register_loader_factory(
+            "user",
+            Arc::new(
+                move |params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    let counter = Arc::clone(&fetch_counter);
+                    let key = reload_key(params);
+                    rs_query::Query::new(key, move || {
+                        let run_counter = Arc::clone(&counter);
+                        async move {
+                            let run_index = run_counter.fetch_add(1, Ordering::SeqCst) + 1;
+                            Ok(LoaderOutcome::Data(AnyData::new(format!(
+                                "run-{run_index}"
+                            ))))
+                        }
+                    })
+                },
+            ),
+        );
+    });
+    handle.update(|state| {
+        state.navigate(Location::new("/users/42"), &NavigateOptions::default());
+    });
+    queued.run_until_parked();
+    assert_eq!(
+        fetches.load(Ordering::SeqCst),
+        1,
+        "the initial navigation ran the loader once"
+    );
+    assert_eq!(
+        handle.read().get_loader_data::<ReloadRoute>(),
+        Some("run-1".to_string()),
+        "the first run's data is cached"
+    );
+
+    let invalidated = Navigator::new().invalidate();
+    assert_eq!(
+        invalidated, 1,
+        "the matched chain has exactly one factory-bearing route"
+    );
+    assert_eq!(
+        handle.read().loader_status_for_route("user"),
+        LoaderState::Loading,
+        "the fresh run is in flight immediately after invalidate"
+    );
+
+    queued.run_until_parked();
+    assert_eq!(
+        fetches.load(Ordering::SeqCst),
+        2,
+        "invalidate re-ran the loader"
+    );
+    assert_eq!(
+        handle.read().get_loader_data::<ReloadRoute>(),
+        Some("run-2".to_string()),
+        "the fresh run's data landed over the stale value"
+    );
+    assert_eq!(
+        handle.read().loader_status_for_route("user"),
+        LoaderState::Ready
+    );
+}
+
+/// Invalidate marks the active loaders' cache entries stale through
+/// rs-query at call time — before the fresh run lands — and the fresh
+/// run's `set_query_data` clears the flag again.
+#[test]
+fn test_navigator_invalidate_marks_cache_entry_stale() {
+    let (queued, handle) = setup_router();
+    let fetches = Arc::new(AtomicUsize::new(0));
+    let fetch_counter = Arc::clone(&fetches);
+    handle.update(move |state| {
+        state.register_loader_factory(
+            "user",
+            Arc::new(
+                move |params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    let counter = Arc::clone(&fetch_counter);
+                    let key = reload_key(params);
+                    rs_query::Query::new(key, move || {
+                        let run_counter = Arc::clone(&counter);
+                        async move {
+                            let run_index = run_counter.fetch_add(1, Ordering::SeqCst) + 1;
+                            Ok(LoaderOutcome::Data(AnyData::new(format!(
+                                "run-{run_index}"
+                            ))))
+                        }
+                    })
+                },
+            ),
+        );
+    });
+    handle.update(|state| {
+        state.navigate(Location::new("/users/42"), &NavigateOptions::default());
+    });
+    queued.run_until_parked();
+
+    let key = reload_key(&HashMap::from([("id".to_string(), "42".to_string())]));
+    assert!(
+        !handle.read().query_client.is_stale(&key),
+        "freshly fetched data is not stale"
+    );
+    assert_eq!(Navigator::new().invalidate(), 1);
+    assert!(
+        handle.read().query_client.is_stale(&key),
+        "invalidate marks the cache entry stale before the fresh run lands"
+    );
+    queued.run_until_parked();
+    assert!(
+        !handle.read().query_client.is_stale(&key),
+        "the fresh run's set_query_data clears the stale flag"
+    );
+}
+
+/// A layout loader and its leaf loader both belong to the active chain:
+/// invalidate re-runs every factory-bearing route of the match.
+#[test]
+fn test_navigator_invalidate_reloads_layout_and_leaf_chain() {
+    let queued = Rc::new(QueuedHost::default());
+    let mut tree = RouteTree::new();
+    tree.add_route(node("home", "/"));
+    let mut posts = node("posts", "/posts");
+    posts.has_loader = true;
+    tree.add_route(posts);
+    let mut post = node("post", "/posts/$id");
+    post.has_loader = true;
+    post.parent = Some("posts".into());
+    tree.add_route(post);
+    let handle = RouterHandle::new(
+        Location::new("/"),
+        navi_core::WindowKey(1),
+        Arc::new(tree),
+        queued.host(),
+    );
+    handle.install_current();
+
+    let layout_fetches = Arc::new(AtomicUsize::new(0));
+    let leaf_fetches = Arc::new(AtomicUsize::new(0));
+    let layout_counter = Arc::clone(&layout_fetches);
+    let leaf_counter = Arc::clone(&leaf_fetches);
+    handle.update(move |state| {
+        state.register_loader_factory(
+            "posts",
+            Arc::new(
+                move |params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    let counter = Arc::clone(&layout_counter);
+                    let params_str =
+                        serde_json::to_string(params).unwrap_or_else(|_| "null".to_string());
+                    rs_query::Query::new(
+                        rs_query::QueryKey::new("navi_loader")
+                            .with("route", "posts")
+                            .with("params", params_str),
+                        move || {
+                            let run_counter = Arc::clone(&counter);
+                            async move {
+                                let run_index = run_counter.fetch_add(1, Ordering::SeqCst) + 1;
+                                Ok(LoaderOutcome::Data(AnyData::new(format!(
+                                    "layout-{run_index}"
+                                ))))
+                            }
+                        },
+                    )
+                },
+            ),
+        );
+        state.register_loader_factory(
+            "post",
+            Arc::new(
+                move |params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    let counter = Arc::clone(&leaf_counter);
+                    let params_str =
+                        serde_json::to_string(params).unwrap_or_else(|_| "null".to_string());
+                    rs_query::Query::new(
+                        rs_query::QueryKey::new("navi_loader")
+                            .with("route", "post")
+                            .with("params", params_str),
+                        move || {
+                            let run_counter = Arc::clone(&counter);
+                            async move {
+                                let run_index = run_counter.fetch_add(1, Ordering::SeqCst) + 1;
+                                Ok(LoaderOutcome::Data(AnyData::new(format!(
+                                    "leaf-{run_index}"
+                                ))))
+                            }
+                        },
+                    )
+                },
+            ),
+        );
+    });
+    handle.update(|state| {
+        state.navigate(Location::new("/posts/9"), &NavigateOptions::default());
+    });
+    queued.run_until_parked();
+    assert_eq!(layout_fetches.load(Ordering::SeqCst), 1);
+    assert_eq!(leaf_fetches.load(Ordering::SeqCst), 1);
+
+    assert_eq!(
+        Navigator::new().invalidate(),
+        2,
+        "layout + leaf both re-run"
+    );
+    queued.run_until_parked();
+    assert_eq!(
+        layout_fetches.load(Ordering::SeqCst),
+        2,
+        "the layout loader re-ran"
+    );
+    assert_eq!(
+        leaf_fetches.load(Ordering::SeqCst),
+        2,
+        "the leaf loader re-ran"
+    );
+    assert_eq!(
+        handle.read().loader_status_for_route("posts"),
+        LoaderState::Ready
+    );
+    assert_eq!(
+        handle.read().loader_status_for_route("post"),
+        LoaderState::Ready
+    );
+}
+
+/// Nothing to do: no match, or no factory on the matched chain —
+/// invalidate reports zero and touches nothing.
+#[test]
+fn test_navigator_invalidate_without_active_loaders_returns_zero() {
+    let (queued, handle) = setup_router();
+    // No factory anywhere: a matched loader-bearing route has nothing to
+    // invalidate.
+    handle.update(|state| {
+        state.navigate(Location::new("/users/7"), &NavigateOptions::default());
+    });
+    queued.run_until_parked();
+    assert_eq!(Navigator::new().invalidate(), 0);
+
+    // A factory-bearing route that is NOT matched is skipped.
+    handle.update(|state| {
+        state.register_loader_factory(
+            "user",
+            Arc::new(
+                |params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    let key = reload_key(params);
+                    rs_query::Query::new(key, || async move {
+                        Ok(LoaderOutcome::Data(AnyData::new("payload".to_string())))
+                    })
+                },
+            ),
+        );
+    });
+    handle.update(|state| {
+        state.navigate(Location::new("/about"), &NavigateOptions::default());
+    });
+    queued.run_until_parked();
+    assert_eq!(
+        Navigator::new().invalidate(),
+        0,
+        "unmatched routes are not invalidated"
+    );
+    assert_eq!(
+        handle.read().loader_status_for_route("user"),
+        LoaderState::Idle,
+        "an unmatched route's loader was not re-run"
+    );
+}
+
+/// The row's abort noun on the Navigator surface: the in-flight run the
+/// navigation spawned is aborted through the programmatic API; its badge
+/// returns to `Idle` and no data ever lands.
+#[test]
+fn test_navigator_cancel_pending_loaders_aborts_inflight_run() {
+    let (queued, handle) = setup_router();
+    handle.update(|state| {
+        state.register_loader_factory(
+            "user",
+            Arc::new(
+                |params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    pending_reload(params)
+                },
+            ),
+        );
+    });
+    handle.update(|state| {
+        state.navigate(Location::new("/users/1"), &NavigateOptions::default());
+    });
+    assert_eq!(
+        handle.read().loader_status_for_route("user"),
+        LoaderState::Loading
+    );
+    assert_eq!(
+        Navigator::new().cancel_pending_loaders(),
+        1,
+        "exactly the navigation's run was aborted"
+    );
+    queued.run_until_parked();
+    assert_eq!(
+        handle.read().loader_status_for_route("user"),
+        LoaderState::Idle,
+        "the aborted run must not be reported as still in flight"
+    );
+    assert_eq!(
+        handle.read().get_loader_data::<ReloadRoute>(),
+        None,
+        "an aborted run never lands its (never-produced) data"
+    );
+}
+
+/// Invalidate during an in-flight run: the stale run is aborted and the
+/// replacement is the only registered run — and when the stale run's
+/// cancellation cleanup drains late, it must not clobber the
+/// replacement's badge or data (generation gate).
+#[test]
+fn test_navigator_invalidate_replaces_inflight_run() {
+    let (queued, handle) = setup_router();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let factory_calls = Arc::clone(&calls);
+    handle.update(move |state| {
+        state.register_loader_factory(
+            "user",
+            Arc::new(
+                move |params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    let key = reload_key(params);
+                    if factory_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        // First run: pending forever (ends only through
+                        // cancellation).
+                        rs_query::Query::new(key, || async move {
+                            std::future::pending::<()>().await;
+                            unreachable!("superseded run only ends through cancellation")
+                        })
+                    } else {
+                        // Replacement runs: instant data.
+                        rs_query::Query::new(key, || async move {
+                            Ok(LoaderOutcome::Data(AnyData::new("fresh".to_string())))
+                        })
+                    }
+                },
+            ),
+        );
+    });
+    handle.update(|state| {
+        state.navigate(Location::new("/users/5"), &NavigateOptions::default());
+    });
+    assert_eq!(
+        handle.read().loader_status_for_route("user"),
+        LoaderState::Loading,
+        "the first run is in flight"
+    );
+
+    assert_eq!(Navigator::new().invalidate(), 1);
+    assert_eq!(
+        handle.read().loader_status_for_route("user"),
+        LoaderState::Loading,
+        "the replacement run is in flight"
+    );
+
+    queued.run_until_parked();
+    assert_eq!(
+        handle.read().loader_status_for_route("user"),
+        LoaderState::Ready,
+        "the replacement's badge survives the aborted run's late cleanup"
+    );
+    assert_eq!(
+        handle.read().get_loader_data::<ReloadRoute>(),
+        Some("fresh".to_string()),
+        "the replacement's data landed"
+    );
+    assert_eq!(
+        Navigator::new().cancel_pending_loaders(),
+        0,
+        "both runs retired: nothing is in flight"
+    );
+}
