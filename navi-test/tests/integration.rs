@@ -39,6 +39,8 @@ fn node(id: &str, pat: &str) -> RouteNode {
         loader_deps: None,
         context_fn: None,
         meta: HashMap::new(),
+        default_search: None,
+        search_middlewares: Vec::new(),
     }
 }
 
@@ -190,7 +192,35 @@ mod macro_routes {
         },
     );
 
-    define_router!(MacroHome, MacroUser, MacroGuarded);
+    /// Typed search params for the `default_search` / `search_middleware`
+    /// route: after resolution both fields are always present.
+    #[derive(Clone, Debug, Default, Deserialize)]
+    pub struct SearchedParams {
+        pub page: i64,
+        pub sort: String,
+    }
+
+    define_route!(
+        MacroSearched,
+        path: "/searched",
+        search: SearchedParams,
+        node: || Node::div().build(),
+        loader: |(): ()| async move {
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(serde_json::json!({ "loaded": true }))
+        },
+        // docs/feature-parity.md, "Search params (typed)" row:
+        // `defaultSearch` fills missing params at navigate time…
+        default_search: serde_json::json!({ "page": 1, "sort": "asc" }),
+        // …and the middleware runs on the committed value (strips the
+        // internal `debug` param, the strip-style middleware shape).
+        search_middleware: |search: &mut serde_json::Value| {
+            if let Some(obj) = search.as_object_mut() {
+                obj.remove("debug");
+            }
+        },
+    );
+
+    define_router!(MacroHome, MacroUser, MacroGuarded, MacroSearched);
 }
 
 #[test]
@@ -217,6 +247,28 @@ fn test_define_route_metadata() {
     assert!(guarded_node.before_load.is_some());
 }
 
+/// The `default_search` / `search_middleware` `define_route!` keys reach
+/// the built node (docs/feature-parity.md, "Search params (typed)" row).
+#[test]
+fn test_define_route_search_keys_reach_the_node() {
+    use macro_routes::*;
+    let node = MacroSearched::build_node();
+    assert_eq!(
+        node.default_search,
+        Some(serde_json::json!({ "page": 1, "sort": "asc" })),
+        "default_search lands on the node"
+    );
+    assert_eq!(
+        node.search_middlewares.len(),
+        1,
+        "search_middleware becomes the node's middleware chain"
+    );
+    // A route without the keys carries none (the macro's defaults).
+    let plain = MacroGuarded::build_node();
+    assert!(plain.default_search.is_none());
+    assert!(plain.search_middlewares.is_empty());
+}
+
 #[test]
 fn test_define_route_params_deserialize() {
     use macro_routes::*;
@@ -232,7 +284,7 @@ fn test_define_route_params_deserialize() {
 fn test_define_router_tree() {
     use macro_routes::*;
     let tree = build_route_tree();
-    assert_eq!(tree.len(), 3);
+    assert_eq!(tree.len(), 4);
     let (params, matched) = tree.match_path("/users/7").expect("match");
     assert_eq!(matched.id, "MacroUser");
     assert_eq!(params.get("id").map(String::as_str), Some("7"));
@@ -243,10 +295,16 @@ fn test_define_router_tree() {
 fn test_define_router_enum() {
     use macro_routes::*;
     // Every generated variant is constructible and Debug-printable.
-    let routes = [Route::MacroHome, Route::MacroUser, Route::MacroGuarded];
+    let routes = [
+        Route::MacroHome,
+        Route::MacroUser,
+        Route::MacroGuarded,
+        Route::MacroSearched,
+    ];
     assert_eq!(format!("{:?}", routes[0]), "MacroHome");
     assert!(matches!(routes[1], Route::MacroUser));
     assert!(matches!(routes[2], Route::MacroGuarded));
+    assert!(matches!(routes[3], Route::MacroSearched));
 }
 
 // ---------------------------------------------------------------------------
@@ -403,6 +461,74 @@ fn test_router_state_reset_block() {
     handle.update(RouterState::reset_block);
     assert!(!handle.read().is_blocked());
     assert_eq!(handle.read().current_location().pathname, "/");
+}
+
+// ---------------------------------------------------------------------------
+// Blocker custom message — docs/feature-parity.md, gap-analysis row
+// "Navigation guards / blockers": "Blocker cannot return a custom message;
+// no async blocker". The async blocker landed earlier (§2.5); this pins the
+// remaining noun: a decision-carrying blocker surfaces the message it
+// returned, the message survives until the next commit, and a committed
+// navigation clears it.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_blocker_custom_message_end_to_end() {
+    use navi_router::BlockerDecision;
+
+    let (queued, handle) = setup_router();
+    handle.update(|state| {
+        state.add_blocker(Blocker::new_decision(|_, _| async move {
+            BlockerDecision::block().with_message("Unsaved changes")
+        }));
+    });
+    handle.update(|state| {
+        state.navigate(Location::new("/about"), &NavigateOptions::default());
+    });
+    queued.run_until_parked();
+    assert!(handle.read().is_blocked());
+    assert_eq!(
+        handle.read().current_blocker_message(),
+        Some("Unsaved changes"),
+        "the blocked navigation surfaces the blocker's custom message"
+    );
+    assert_eq!(handle.read().current_location().pathname, "/");
+
+    // A committed navigation (blockers bypassed) clears the message.
+    handle.update(|state| {
+        state.navigate(
+            Location::new("/about"),
+            &NavigateOptions {
+                ignore_blocker: true,
+                ..NavigateOptions::default()
+            },
+        );
+    });
+    queued.run_until_parked();
+    assert_eq!(handle.read().current_location().pathname, "/about");
+    assert_eq!(
+        handle.read().current_blocker_message(),
+        None,
+        "committing a navigation clears the stale blocker message"
+    );
+}
+
+#[test]
+fn test_blocker_message_absent_for_plain_blockers() {
+    let (queued, handle) = setup_router();
+    handle.update(|state| {
+        state.add_blocker(Blocker::new_sync(|_, _| true));
+    });
+    handle.update(|state| {
+        state.navigate(Location::new("/about"), &NavigateOptions::default());
+    });
+    queued.run_until_parked();
+    assert!(handle.read().is_blocked());
+    assert_eq!(
+        handle.read().current_blocker_message(),
+        None,
+        "bool-style blockers block without a message"
+    );
 }
 
 #[test]
@@ -729,6 +855,85 @@ fn test_router_state_spawns_loaders_via_host() {
         queued.refresh_count.load(Ordering::SeqCst) > 0,
         "loader completion requested a repaint"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Search resolution at navigate time — docs/feature-parity.md, gap-analysis
+// row "Search params (typed)": "No `defaultSearch`; no `loaderDeps`; no
+// search middleware applied at navigate time". `loaderDeps` landed earlier
+// (§1.4, pinned by the loaderDeps tests below); this test pins the two
+// remaining nouns end-to-end through the real adapter seam: a macro-declared
+// route (`default_search:` + `search_middleware:`) navigated through
+// `RouterState::navigate` — the committed location, the typed `use_search!`
+// deserialization and the loader factory all observe the same resolved
+// value, and preloads resolve identically.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_default_search_and_middleware_end_to_end() {
+    use macro_routes::{MacroSearched, SearchedParams};
+
+    let queued = Rc::new(QueuedHost::default());
+    let mut tree = RouteTree::new();
+    tree.add_route(node("home", "/"));
+    tree.add_route(MacroSearched::build_node());
+    let handle = RouterHandle::new(
+        Location::new("/"),
+        navi_core::WindowKey(1),
+        Arc::new(tree),
+        queued.host(),
+    );
+    handle.install_current();
+    let seen: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&seen);
+    handle.update(|state| {
+        state.register_loader_factory(
+            "MacroSearched",
+            Arc::new(move |_params, search| {
+                recorded.lock().expect("seen lock").push(search.clone());
+                rs_query::Query::new(
+                    rs_query::QueryKey::new("navi_loader").with("route", "MacroSearched"),
+                    || async { Ok(LoaderOutcome::Data(AnyData::new("data".to_string()))) },
+                )
+            }),
+        );
+    });
+
+    // The loader factory observes the resolved search…
+    handle.update(|state| {
+        state.preload_location(&Location::new("/searched?debug=1"));
+    });
+    // …and the committed navigation lands the same resolved value.
+    handle.update(|state| {
+        state.navigate(
+            Location::new("/searched?debug=1"),
+            &NavigateOptions::default(),
+        );
+    });
+    queued.run_until_parked();
+    let committed = handle.read().current_location().search.clone();
+    assert_eq!(
+        committed,
+        serde_json::json!({ "page": 1, "sort": "asc" }),
+        "defaults fill and the middleware stripped `debug` on the commit"
+    );
+    // The typed `use_search!` deserialization reads the committed value.
+    let typed: SearchedParams =
+        serde_json::from_value(handle.read().current_search_value().clone())
+            .expect("resolved search deserializes into the typed Search");
+    assert_eq!(typed.page, 1);
+    assert_eq!(typed.sort, "asc");
+    // Preload and navigation both resolved identically (same cache key).
+    let seen = seen.lock().expect("seen lock");
+    assert_eq!(
+        seen.as_slice(),
+        [
+            serde_json::json!({ "page": 1, "sort": "asc" }),
+            serde_json::json!({ "page": 1, "sort": "asc" }),
+        ],
+        "preload and navigation observe the same resolved search"
+    );
+    drop(seen);
 }
 
 #[test]
