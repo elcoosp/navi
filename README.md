@@ -72,6 +72,12 @@ itself; GPUI subtrees remain reachable through quoin's `rsx!` escape hatch
   strategies with per‑href de‑duplication.
 - **Event timeline**: `BeforeNavigate → BeforeLoad → Resolved` events feed
   the devtools timeline and subscriber callbacks.
+- **Deep links** (`nexum` feature): incoming `myapp://…` URLs — pushed by the
+  OS through the per-framework
+  [nexum](https://github.com/elcoosp/nexum) adapters or handed over from the
+  command line on cold start — become navigations, with blockers respected
+  and a bounded attempt log (`Success` / `Blocked` / `ParseError`) ready for
+  the devtools viewer.
 
 ## Workspace Crates
 
@@ -325,6 +331,7 @@ The Devtools interface provides four main tabs:
 | Deterministic route ranking | ✅ | ✅ |
 | Link preloading (render/intent) | ✅ | ✅ |
 | Multiple UI frameworks from one route table | ✅ | ❌ |
+| OS deep links (custom URL schemes) | ✅ (`nexum` feature) | ❌ |
 
 ## Development
 
@@ -373,5 +380,6 @@ stale‑time/GC); GPUI is the official crates.io `gpui` 0.3.0 package when
 the `gpui` feature is selected.
 
 See [docs/BRAINSTORM.md](https://github.com/elcoosp/navi/blob/main/docs/BRAINSTORM.md) for the full improvement
-brainstorm (performance, DRY/KISS, features) and the remaining follow‑ups
-(deep‑links re‑introduction, coverage gate).
+brainstorm (performance, DRY/KISS, features). The deep‑links re‑introduction
+follow‑up landed as the `nexum` feature (see `navi_router::deep_link`); the
+hard coverage gate remains a follow‑up.
