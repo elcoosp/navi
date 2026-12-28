@@ -33,6 +33,14 @@ pub type BeforeLoadFn =
 pub type OnRouteEventFn = Arc<dyn Fn(&Location) + Send + Sync>;
 /// Derives extra loader-cache dependencies from the current search params.
 pub type LoaderDepsFn = Arc<dyn Fn(&serde_json::Value) -> serde_json::Value + Send + Sync>;
+/// Mutates the resolved search value in place at navigate time.
+///
+/// Middlewares compose along the matched chain: every node from the root
+/// layout down to the matched leaf runs its middlewares in registration
+/// order, each observing the value the previous step produced
+/// (docs/feature-parity.md, gap-analysis row "Search params (typed)" —
+/// "no search middleware applied at navigate time").
+pub type SearchMiddlewareFn = Arc<dyn Fn(&mut serde_json::Value) + Send + Sync>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Segment {
@@ -159,6 +167,16 @@ pub struct RouteNode {
     pub loader_deps: Option<LoaderDepsFn>,
     pub context_fn: Option<Arc<dyn Fn(RouteContextArgs) -> serde_json::Value + Send + Sync>>,
     pub meta: HashMap<String, serde_json::Value>,
+    /// Per-route default search params (`defaultSearch`): keys missing from
+    /// the incoming navigation's query string fill from this value
+    /// (docs/feature-parity.md, gap-analysis row "Search params (typed)").
+    /// Ancestors fill first, so the deeper route's defaults win for the
+    /// same key; params the caller provided always win over defaults.
+    pub default_search: Option<serde_json::Value>,
+    /// Search middlewares applied to the committed search value at navigate
+    /// time, after defaults merge. This route's middlewares run after its
+    /// ancestors' (see [`SearchMiddlewareFn`]).
+    pub search_middlewares: Vec<SearchMiddlewareFn>,
 }
 
 impl std::fmt::Debug for RouteNode {
@@ -457,6 +475,63 @@ impl RouteTree {
         self.trie.match_path(path)
     }
 
+    /// Resolve the committed search value for a navigation matched at
+    /// `route_id` (docs/feature-parity.md, gap-analysis row
+    /// "Search params (typed)"):
+    ///
+    /// 1. the matched chain's `default_search` values merge root-to-leaf
+    ///    (the deeper route wins for the same key) and fill every key
+    ///    missing from the incoming `search` — params the caller provided
+    ///    always win;
+    /// 2. the chain's `search_middlewares` then run root-to-leaf, each
+    ///    mutating the accumulated value in place.
+    ///
+    /// When the chain declares no defaults and no middlewares the incoming
+    /// value is returned untouched, so navigations on plain trees stay
+    /// zero-cost.
+    #[must_use]
+    pub fn resolve_search(&self, route_id: &str, search: serde_json::Value) -> serde_json::Value {
+        let Some(node) = self.nodes.get(route_id) else {
+            return search;
+        };
+        let chain = self.ancestors(node.id.as_str());
+        let has_defaults = chain.iter().any(|node| node.default_search.is_some());
+        let has_middlewares = chain.iter().any(|node| !node.search_middlewares.is_empty());
+        if !has_defaults && !has_middlewares {
+            return search;
+        }
+        // Phase 1 — merge the chain's defaults root-to-leaf (deeper wins),
+        // then fill only the keys the incoming search is missing.
+        let mut defaults = serde_json::Map::new();
+        for node in &chain {
+            if let Some(source) = node
+                .default_search
+                .as_ref()
+                .and_then(serde_json::Value::as_object)
+            {
+                for (key, value) in source {
+                    defaults.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        let mut resolved = match search {
+            serde_json::Value::Object(map) => map,
+            _ => serde_json::Map::new(),
+        };
+        for (key, value) in defaults {
+            resolved.entry(key).or_insert(value);
+        }
+        let mut resolved = serde_json::Value::Object(resolved);
+        // Phase 2 — the middleware chain runs on the committed value,
+        // ancestors before the leaf.
+        for node in &chain {
+            for middleware in &node.search_middlewares {
+                middleware(&mut resolved);
+            }
+        }
+        resolved
+    }
+
     #[must_use]
     pub fn get_node(&self, id: &str) -> Option<&RouteNode> {
         self.nodes.get(id).map(Arc::as_ref)
@@ -603,7 +678,84 @@ mod tests {
             loader_deps: None,
             context_fn: None,
             meta: HashMap::new(),
+            default_search: None,
+            search_middlewares: Vec::new(),
         }
+    }
+
+    /// A chain-declared default and a middleware compose root-to-leaf: the
+    /// deeper route's default wins for the same key, the incoming search
+    /// wins over every default, and each middleware observes the value the
+    /// previous step produced (docs/feature-parity.md, "Search params
+    /// (typed)" row). A chain without either returns the input untouched.
+    #[test]
+    fn test_resolve_search_defaults_then_middlewares() {
+        let mut tree = RouteTree::new();
+        let mut root = make_node("root", "/");
+        root.default_search = Some(serde_json::json!({ "theme": "dark", "page": 1 }));
+        let mut leaf = make_node("leaf", "/page");
+        leaf.parent = Some("root".into());
+        leaf.default_search = Some(serde_json::json!({ "page": 2, "sort": "asc" }));
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_first = Arc::clone(&seen);
+        let seen_second = Arc::clone(&seen);
+        leaf.search_middlewares
+            .push(Arc::new(move |search: &mut serde_json::Value| {
+                seen_first.lock().expect("seen lock").push(search.clone());
+                search["order"] = serde_json::json!("leaf-ran");
+            }));
+        leaf.search_middlewares
+            .push(Arc::new(move |search: &mut serde_json::Value| {
+                seen_second.lock().expect("seen lock").push(search.clone());
+            }));
+        tree.add_route(root);
+        tree.add_route(leaf);
+
+        // Without incoming params the deeper default wins for the same key.
+        let resolved = tree.resolve_search("leaf", serde_json::json!({ "keep": true }));
+        assert_eq!(
+            resolved,
+            serde_json::json!({
+                "keep": true,    // incoming survives
+                "page": 2,       // leaf default beats root default
+                "theme": "dark", // root default fills
+                "sort": "asc",   // leaf default fills
+                "order": "leaf-ran",
+            })
+        );
+        // Incoming params beat every default.
+        let resolved = tree.resolve_search("leaf", serde_json::json!({ "page": 7 }));
+        assert_eq!(resolved["page"], serde_json::json!(7));
+        // Each middleware observed the fully-defaulted value.
+        let seen = seen.lock().expect("seen lock");
+        assert!(
+            matches!(seen.as_slice(), [first, ..] if first == &serde_json::json!({
+                "keep": true, "page": 2, "theme": "dark", "sort": "asc",
+            }))
+        );
+    }
+
+    #[test]
+    fn test_resolve_search_passthrough_on_plain_chains() {
+        let mut tree = RouteTree::new();
+        tree.add_route(make_node("plain", "/plain"));
+        let incoming = serde_json::json!({ "q": "x" });
+        assert_eq!(
+            tree.resolve_search("plain", incoming.clone()),
+            incoming,
+            "no defaults and no middlewares: the value is returned untouched"
+        );
+        // Unknown ids (unmatched navigation) pass through as well.
+        assert_eq!(tree.resolve_search("ghost", incoming.clone()), incoming);
+        // Null search on a defaults-carrying chain becomes an object.
+        let mut tree2 = RouteTree::new();
+        let mut n = make_node("d", "/d");
+        n.default_search = Some(serde_json::json!({ "page": 1 }));
+        tree2.add_route(n);
+        assert_eq!(
+            tree2.resolve_search("d", serde_json::Value::Null),
+            serde_json::json!({ "page": 1 })
+        );
     }
 
     fn route_id_of(tree: &RouteTree, path: &str) -> String {
