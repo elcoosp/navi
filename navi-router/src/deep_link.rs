@@ -366,6 +366,8 @@ mod tests {
             loader_deps: None,
             context_fn: None,
             meta: HashMap::new(),
+            default_search: None,
+            search_middlewares: Vec::new(),
         }
     }
 
