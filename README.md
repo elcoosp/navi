@@ -55,6 +55,10 @@ itself; GPUI subtrees remain reachable through quoin's `rsx!` escape hatch
 - **Navigation transactions**: batch `Push`/`Replace`/`Back`/`Forward`/`Go`
   (`NavOp`) applied atomically with a single re‑render
   (`Navigator::transact`).
+- **Loader invalidation & abort**: `Navigator::invalidate` marks the active
+  loaders' cache entries stale through rs‑query and re‑runs them (fresh data
+  lands through the normal loader path); `Navigator::cancel_pending_loaders`
+  aborts every in‑flight run.
 - **External links**: `http(s):`, `mailto:` and `tel:` hrefs on `<Link>` are
   handed to the OS instead of the router.
 - **Devtools**: inspect routes, cache, timeline, and state directly in your
@@ -246,6 +250,18 @@ Control code generation behavior via `navi.config.json`:
   "route_file_ignore_prefix": "-"
 }
 ```
+
+Directory conventions the scanner understands:
+
+- **Pathless layouts** — a directory prefixed with `_` (e.g. `_auth/`)
+  contributes no URL segment; its `mod.rs`/layout file wraps the children.
+- **Route groups** — a `(group)` directory is transparent for both the URL
+  and the route tree; two groups producing the same URL pattern fail the
+  build with a duplicate‑pattern error at codegen time.
+- **Optional segments** — a file named `{-$param}.rs` maps to
+  `Segment::Optional { name: "param" }`: the route captures the segment when
+  present (`users/{-$id}.rs` matches `/users/42` with `id` bound) and yields
+  to static and dynamic siblings; the bare path (`/users`) does not match.
 
 ## Route Definition API
 
