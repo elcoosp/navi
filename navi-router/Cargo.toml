@@ -43,9 +43,26 @@ nested-search = ["navi-router-core/nested-search"]
 # forwards to the `history-navigation` `Browser` backend (`window.history`
 # mirroring + `popstate` re-sync). Native targets are unaffected.
 wasm = ["navi-router-core/wasm"]
+# Deep-link integration (nexum): incoming `myapp://…` URLs become
+# navigations; see `deep_link`. The OS-level scheme registration stays
+# with the per-framework nexum adapters; this crate consumes
+# `nexum-core`'s framework-free hub/handle transport.
+nexum = ["dep:nexum-core"]
+
+[dependencies.nexum-core]
+git = "https://github.com/elcoosp/nexum"
+branch = "main"
+optional = true
 
 [dev-dependencies]
 criterion = "0.8"
+# Test-only future executor (deep-link blocker resolution runs through the
+# queued host seam).
+futures = { version = "0.3", default-features = false, features = [
+    "std",
+    "async-await",
+    "executor",
+] }
 
 [[bench]]
 name = "adapter"
