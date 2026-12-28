@@ -374,6 +374,12 @@ pub struct RouterState {
     /// not-found rendering probes it for the closest dedicated 404 scope;
     /// cleared whenever a navigation or traversal commits a match.
     pub not_found_attempt: Option<String>,
+    /// Message returned by the first blocking decision of the most recent
+    /// blocked navigation (docs/feature-parity.md, "Navigation guards /
+    /// blockers" row). `None` when the blocker returned no message, no
+    /// blocker fired, or a navigation committed since. Read through
+    /// [`RouterState::current_blocker_message`].
+    pub blocked_message: Option<String>,
     pub default_pending_ms: u64,
     pub default_pending_min_ms: u64,
     /// Suspense-timing gate (docs/feature-parity.md §1.6): navigation
@@ -609,6 +615,7 @@ impl RouterState {
             not_found_mode: options.not_found_mode,
             not_found_data: None,
             not_found_attempt: None,
+            blocked_message: None,
             default_pending_ms: options.default_pending_ms,
             default_pending_min_ms: options.default_pending_min_ms,
             suspense_pending_loaders: 0,
@@ -698,6 +705,16 @@ impl RouterState {
     pub fn navigate(&mut self, loc: Location, options: &NavigateOptions) {
         log::debug!("navigate called: {}", loc.pathname);
 
+        // Search resolution (docs/feature-parity.md, gap-analysis row
+        // "Search params (typed)"): the matched chain's `default_search`
+        // fills and its `search_middlewares` run exactly once per
+        // navigation, before blockers and `before_load` observe the
+        // location. Everything downstream — the committed history entry,
+        // the loader cache keys, `use_search!` — reads this resolved
+        // value. The core's shared commit path (`navigate_with`) never
+        // re-resolves, so the transform cannot double-apply.
+        let loc = self.resolve_navigation_search(loc);
+
         self.dispatch(&RouterEvent::BeforeNavigate {
             from: Some(self.current_location()),
             to: loc.clone(),
@@ -712,9 +729,16 @@ impl RouterState {
             let handle = current_handle_of(self);
             self.host.spawn(Box::pin(async move {
                 let mut allow = true;
+                // The first blocking decision wins; its message (if any)
+                // is what the UI shows until the next navigation commits
+                // (docs/feature-parity.md, "Navigation guards / blockers"
+                // row).
+                let mut blocked_message: Option<String> = None;
                 for blocker in &blockers {
-                    if !blocker.should_allow(&current, &loc_clone).await {
+                    let decision = blocker.decide(&current, &loc_clone).await;
+                    if decision.blocked {
                         allow = false;
+                        blocked_message = decision.message;
                         break;
                     }
                 }
@@ -722,7 +746,10 @@ impl RouterState {
                     handle.update(|state| state.commit_navigation(loc_clone, &options_clone));
                     handle.refresh();
                 } else {
-                    handle.update(|state| state.pending_navigation = Some(loc_clone));
+                    handle.update(|state| {
+                        state.pending_navigation = Some(loc_clone);
+                        state.blocked_message = blocked_message;
+                    });
                     handle.refresh();
                 }
             }));
@@ -732,8 +759,22 @@ impl RouterState {
         self.commit_navigation(loc, options);
     }
 
+    /// Resolve a navigation's search value against the matched chain
+    /// ([`RouteTree::resolve_search`]). Unmatched paths pass through
+    /// untouched: they never commit, so there is nothing to resolve into.
+    fn resolve_navigation_search(&self, mut loc: Location) -> Location {
+        if let Some((_, node)) = self.route_tree.match_path(&loc.pathname) {
+            loc.search = self.route_tree.resolve_search(&node.id, loc.search);
+        }
+        loc
+    }
+
     fn commit_navigation(&mut self, loc: Location, options: &NavigateOptions) {
         let from = Some(self.current_location());
+
+        // Any commit — direct or via `proceed` — clears a previous
+        // blocking decision's message.
+        self.blocked_message = None;
 
         if options.reset_scroll == Some(true) {
             self.scroll_reset_pending = true;
@@ -974,7 +1015,11 @@ impl RouterState {
             let gc_time = node
                 .loader_gc_time
                 .unwrap_or(std::time::Duration::from_secs(300));
-            let query = factory(&params, &loc.search)
+            // Preloads resolve the search exactly like navigations do, so
+            // the cache key a hover-warmed entry writes is the key the
+            // committed navigation reads.
+            let search = self.route_tree.resolve_search(&node.id, loc.search.clone());
+            let query = factory(&params, &search)
                 .stale_time(stale_time)
                 .gc_time(gc_time);
             let key = query.key.clone();
@@ -1089,7 +1134,14 @@ impl RouterState {
         self.pending_navigation = None;
     }
 
+    /// The message returned by the most recent blocking decision, if any
+    /// (docs/feature-parity.md, "Navigation guards / blockers" row). Cleared
+    /// by every committed navigation.
     #[must_use]
+    pub fn current_blocker_message(&self) -> Option<&str> {
+        self.blocked_message.as_deref()
+    }
+
     pub fn is_blocked(&self) -> bool {
         self.pending_navigation.is_some()
     }
@@ -1704,5 +1756,127 @@ mod tests {
         assert_eq!(options.default_pending_ms, 1000);
         assert_eq!(options.default_pending_min_ms, 500);
         assert!(matches!(options.not_found_mode, NotFoundMode::Root));
+    }
+
+    // -------------------------------------------------------------------
+    // Search resolution at navigate time (docs/feature-parity.md,
+    // gap-analysis row "Search params (typed)": "No `defaultSearch`; no
+    // `loaderDeps`; no search middleware applied at navigate time" — the
+    // adapter seam: `RouterState::navigate` commits the resolved search,
+    // and preloads resolve identically so cache keys agree).
+    // -------------------------------------------------------------------
+
+    fn search_node(id: &str, pat: &str) -> RouteNode {
+        let mut node = RouteNode {
+            id: id.into(),
+            pattern: crate::RoutePattern::parse(pat),
+            parent: None,
+            is_layout: false,
+            is_index: false,
+            has_loader: false,
+            loader_stale_time: None,
+            loader_gc_time: None,
+            preload_stale_time: None,
+            before_load: None,
+            on_enter: None,
+            on_leave: None,
+            loader_deps: None,
+            context_fn: None,
+            meta: HashMap::new(),
+            default_search: None,
+            search_middlewares: Vec::new(),
+        };
+        node.default_search = Some(serde_json::json!({ "page": 1, "sort": "asc" }));
+        node.search_middlewares
+            .push(Arc::new(|search: &mut serde_json::Value| {
+                if let Some(obj) = search.as_object_mut() {
+                    // Drop the debug param at navigate time (the strip-style
+                    // middleware shape).
+                    obj.remove("debug");
+                }
+            }));
+        node
+    }
+
+    #[test]
+    fn navigate_commits_resolved_search() {
+        let mut tree = RouteTree::new();
+        tree.add_route(search_node("page", "/page"));
+        let mut state = state_with(tree);
+        state.navigate(Location::new("/page?debug=1"), &NavigateOptions::default());
+        let search = state.current_location().search;
+        assert_eq!(
+            search,
+            serde_json::json!({ "page": 1, "sort": "asc" }),
+            "defaults fill and the middleware stripped `debug` on commit"
+        );
+        // Provided params beat the defaults; the middleware still runs.
+        state.navigate(Location::new("/page?page=4"), &NavigateOptions::default());
+        assert_eq!(
+            state.current_location().search,
+            serde_json::json!({ "page": 4, "sort": "asc" })
+        );
+    }
+
+    #[test]
+    fn navigate_unmatched_path_keeps_search_untouched() {
+        let mut tree = RouteTree::new();
+        tree.add_route(search_node("page", "/page"));
+        let mut state = state_with(tree);
+        state.navigate(
+            Location::new("/missing?debug=1"),
+            &NavigateOptions::default(),
+        );
+        // Unmatched navigations never commit (the core keeps them out of
+        // history), so the committed location stays the initial one and no
+        // resolved search ever lands.
+        assert_ne!(state.current_location().pathname, "/missing");
+        assert_eq!(
+            state.current_location().search,
+            serde_json::Value::Null,
+            "nothing was committed, so nothing was resolved"
+        );
+    }
+
+    #[test]
+    fn preload_resolves_search_like_navigation() {
+        let seen: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&seen);
+        let mut tree = RouteTree::new();
+        let mut node = search_node("page", "/page");
+        node.has_loader = true;
+        tree.add_route(node);
+        // The loader spawn path resolves the thread-current handle for its
+        // async continuations, so drive the state through an installed
+        // handle (the headless equivalent of the queued test host).
+        let handle = RouterHandle::new(
+            Location::new("/"),
+            navi_core::WindowKey(1),
+            Arc::new(tree),
+            noop_host(),
+        );
+        handle.install_current();
+        handle.update(|state| {
+            state.register_loader_factory(
+                "page",
+                Arc::new(move |_params, search| {
+                    recorded.lock().push(search.clone());
+                    rs_query::Query::new(rs_query::QueryKey::new("t"), || {
+                        std::future::ready(Ok(LoaderOutcome::Data(AnyData::new(1_u8))))
+                    })
+                }),
+            );
+            state.preload_location(&Location::new("/page?debug=9"));
+            state.navigate(Location::new("/page?debug=9"), &NavigateOptions::default());
+        });
+        let seen = seen.lock();
+        assert_eq!(
+            seen.as_slice(),
+            [
+                serde_json::json!({ "page": 1, "sort": "asc" }),
+                serde_json::json!({ "page": 1, "sort": "asc" }),
+            ],
+            "preload and navigation both observe the same resolved search"
+        );
     }
 }
