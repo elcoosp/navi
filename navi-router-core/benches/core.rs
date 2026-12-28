@@ -30,6 +30,8 @@ fn bench_tree() -> RouteTree {
             loader_deps: None,
             context_fn: None,
             meta: HashMap::new(),
+            default_search: None,
+            search_middlewares: Vec::new(),
         }
     }
 
@@ -178,6 +180,8 @@ fn bench_ancestors(c: &mut Criterion) {
             loader_deps: None,
             context_fn: None,
             meta: HashMap::new(),
+            default_search: None,
+            search_middlewares: Vec::new(),
         };
         parent = Some((*seg).to_string());
         tree.add_route(n);
@@ -187,12 +191,77 @@ fn bench_ancestors(c: &mut Criterion) {
     });
 }
 
+fn bench_resolve_search(c: &mut Criterion) {
+    // Search resolution (docs/feature-parity.md, "Search params (typed)"
+    // row): measured at the same chain depth 5 as `tree/ancestors_depth5`.
+    // `plain` pins the passthrough cost (no defaults, no middlewares);
+    // `resolved` merges defaults on every chain node and runs one
+    // middleware per node on an 8-param search.
+    let mut plain = RouteTree::new();
+    let mut resolved = RouteTree::new();
+    for (which, tree) in [(0, &mut plain), (1, &mut resolved)] {
+        let mut parent: Option<String> = None;
+        for (i, seg) in ["l0", "l1", "l2", "l3", "leaf"].iter().enumerate() {
+            let pat = if *seg == "leaf" {
+                "/seg3/leaf"
+            } else {
+                &format!("/seg{i}")
+            };
+            let mut n = RouteNode {
+                id: (*seg).into(),
+                pattern: RoutePattern::parse(pat),
+                parent: parent.clone(),
+                is_layout: i < 4,
+                is_index: false,
+                has_loader: false,
+                loader_stale_time: None,
+                loader_gc_time: None,
+                preload_stale_time: None,
+                before_load: None,
+                on_enter: None,
+                on_leave: None,
+                loader_deps: None,
+                context_fn: None,
+                meta: HashMap::new(),
+                default_search: None,
+                search_middlewares: Vec::new(),
+            };
+            if which == 1 {
+                n.default_search = Some(serde_json::json!({
+                    "p0": 0, "p1": 1, "p2": 2, "p3": 3,
+                    "p4": 4, "p5": 5, "p6": 6, "p7": 7,
+                }));
+                n.search_middlewares
+                    .push(Arc::new(|search: &mut serde_json::Value| {
+                        if let Some(obj) = search.as_object_mut() {
+                            obj.remove("debug");
+                        }
+                    }));
+            }
+            parent = Some((*seg).to_string());
+            tree.add_route(n);
+        }
+    }
+    let incoming = serde_json::json!({
+        "p0": 10, "p1": 11, "p2": 12, "p3": 13,
+        "p4": 14, "p5": 15, "p6": 16, "p7": 17,
+        "debug": 1,
+    });
+    c.bench_function("resolve_search/plain_passthrough", |b| {
+        b.iter(|| plain.resolve_search(black_box("leaf"), black_box(incoming.clone())));
+    });
+    c.bench_function("resolve_search/defaults_plus_middleware_depth5", |b| {
+        b.iter(|| resolved.resolve_search(black_box("leaf"), black_box(incoming.clone())));
+    });
+}
+
 criterion_group!(
     benches,
     bench_match,
     bench_match_miss,
     bench_location_new,
     bench_history,
-    bench_ancestors
+    bench_ancestors,
+    bench_resolve_search
 );
 criterion_main!(benches);
