@@ -36,6 +36,10 @@ pub mod event_bus;
 pub mod navigator;
 pub mod state;
 
+// Deep-link integration (nexum), gated on the `nexum` feature.
+#[cfg(feature = "nexum")]
+pub mod deep_link;
+
 pub use components::{
     Awaited, ErrorBoundary, Link, Outlet, PreloadType, RouterProvider, ScrollRestoration,
     SuspenseBoundary, register_route_component,
