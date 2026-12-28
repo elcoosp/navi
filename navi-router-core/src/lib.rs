@@ -12,7 +12,7 @@ pub mod route_tree;
 pub mod state_types;
 pub mod validation;
 
-pub use blocker::{Blocker, BlockerId};
+pub use blocker::{Blocker, BlockerDecision, BlockerId};
 pub use core::{NavOp, NavigationEffect, RouterCore};
 pub use history::History;
 pub use location::{Location, NavigateOptions, ScrollIntoViewOptions, ViewTransitionOptions};
