@@ -78,7 +78,10 @@ itself; GPUI subtrees remain reachable through quoin's `rsx!` escape hatch
 - **Deterministic matching**: static segments always win over dynamic ones,
   with a ranked radix trie and structural route‑tree validation.
 - **Link preloading**: `Render` / `Intent` (hover + delay) / `Viewport`
-  strategies with per‑href de‑duplication.
+  strategies with per‑href de‑duplication. `Intent` preloads commit only
+  while the hover stays armed — hovering a different link, a committed
+  navigation or `Navigator::cancel_intent_preload` cancels the delayed
+  preload before it fires (feature‑parity §3.2).
 - **Event timeline**: `BeforeNavigate → BeforeLoad → Resolved` events feed
   the devtools timeline and subscriber callbacks.
 - **Deep links** (`nexum` feature): incoming `myapp://…` URLs — pushed by the
