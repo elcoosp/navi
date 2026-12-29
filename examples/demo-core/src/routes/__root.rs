@@ -20,6 +20,7 @@ fn link_bar() -> Node {
         ("/slow", "Slow loader"),
         ("/error_demo", "Error boundary"),
         ("/invalidate", "Invalidate"),
+        ("/loader_outcome", "Loader outcome"),
         ("/wf/item", "Waterfall"),
         ("/guarded", "Guarded"),
         ("/search", "Search"),
