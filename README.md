@@ -58,7 +58,12 @@ itself; GPUI subtrees remain reachable through quoin's `rsx!` escape hatch
 - **Loader invalidation & abort**: `Navigator::invalidate` marks the active
   loaders' cache entries stale through rs‑query and re‑runs them (fresh data
   lands through the normal loader path); `Navigator::cancel_pending_loaders`
-  aborts every in‑flight run.
+  aborts every in‑flight run (and drops deferred waterfall children).
+- **Parallel / waterfall loader control**: matched‑chain loaders start
+  together by default; a route opts into sequential execution with
+  `loader_mode: LoaderMode::Waterfall` — its run starts only after the
+  nearest loader‑bearing ancestor resolved (an erroring parent never
+  releases it).
 - **External links**: `http(s):`, `mailto:` and `tel:` hrefs on `<Link>` are
   handed to the OS instead of the router.
 - **Devtools**: inspect routes, cache, timeline, and state directly in your
@@ -294,6 +299,11 @@ define_route!(
             obj.remove("debug");
         }
     },
+    // Loader execution mode: `Parallel` (default) starts the run with the
+    // rest of the matched chain's loaders; `Waterfall` defers it until the
+    // nearest loader‑bearing ancestor resolved with data (an erroring,
+    // redirecting or not‑found parent never releases it).
+    loader_mode: navi_router::LoaderMode::Waterfall,
     node: my_node,          // framework-agnostic quoin_ui::Node UI
 );
 ```
