@@ -33,6 +33,7 @@ fn node(id: &str, pat: &str) -> RouteNode {
         loader_stale_time: None,
         loader_gc_time: None,
         preload_stale_time: None,
+        loader_mode: LoaderMode::Parallel,
         before_load: None,
         on_enter: None,
         on_leave: None,
@@ -220,7 +221,26 @@ mod macro_routes {
         },
     );
 
-    define_router!(MacroHome, MacroUser, MacroGuarded, MacroSearched);
+    // docs/feature-parity.md, Gap Analysis row "Parallel / waterfall
+    // loader control": the `loader_mode` key carries the route's loader
+    // execution mode onto the built node.
+    define_route!(
+        MacroWaterfall,
+        path: "/wf",
+        node: || Node::div().build(),
+        loader: |(): ()| async move {
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(serde_json::json!({ "wf": true }))
+        },
+        loader_mode: navi_router::LoaderMode::Waterfall,
+    );
+
+    define_router!(
+        MacroHome,
+        MacroUser,
+        MacroGuarded,
+        MacroSearched,
+        MacroWaterfall
+    );
 }
 
 #[test]
@@ -245,6 +265,17 @@ fn test_define_route_metadata() {
 
     let guarded_node = MacroGuarded::build_node();
     assert!(guarded_node.before_load.is_some());
+
+    // The `loader_mode` key lands on the node (Parallel / waterfall
+    // loader control row); routes without the key default to Parallel.
+    assert_eq!(
+        MacroWaterfall::build_node().loader_mode,
+        navi_router::LoaderMode::Waterfall
+    );
+    assert_eq!(
+        MacroHome::build_node().loader_mode,
+        navi_router::LoaderMode::Parallel
+    );
 }
 
 /// The `default_search` / `search_middleware` `define_route!` keys reach
@@ -284,7 +315,7 @@ fn test_define_route_params_deserialize() {
 fn test_define_router_tree() {
     use macro_routes::*;
     let tree = build_route_tree();
-    assert_eq!(tree.len(), 4);
+    assert_eq!(tree.len(), 5);
     let (params, matched) = tree.match_path("/users/7").expect("match");
     assert_eq!(matched.id, "MacroUser");
     assert_eq!(params.get("id").map(String::as_str), Some("7"));
@@ -300,11 +331,13 @@ fn test_define_router_enum() {
         Route::MacroUser,
         Route::MacroGuarded,
         Route::MacroSearched,
+        Route::MacroWaterfall,
     ];
     assert_eq!(format!("{:?}", routes[0]), "MacroHome");
     assert!(matches!(routes[1], Route::MacroUser));
     assert!(matches!(routes[2], Route::MacroGuarded));
     assert!(matches!(routes[3], Route::MacroSearched));
+    assert!(matches!(routes[4], Route::MacroWaterfall));
 }
 
 // ---------------------------------------------------------------------------
@@ -1699,4 +1732,400 @@ fn test_navigator_invalidate_replaces_inflight_run() {
         0,
         "both runs retired: nothing is in flight"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Parallel / waterfall loader control — docs/feature-parity.md, Gap
+// Analysis row "Parallel / waterfall loader control": "All loaders run
+// independently; no explicit parallel grouping". These tests pin the row
+// through the real seam: a matched chain's loaders spawn on the queued
+// host at commit, and a route that opts into `LoaderMode::Waterfall`
+// starts only after the nearest loader-bearing ancestor's run resolves.
+// Badge assertions are synchronous (the adapter writes `Loading` at spawn
+// time, before any queued future runs), so "spawned at commit" vs
+// "deferred" is observable without touching the host queue.
+// ---------------------------------------------------------------------------
+
+/// A two-route chain: `shop` layout (`/shop`, loader) and `item` child
+/// (`/shop/item`, loader). The child's `LoaderMode` decides the row's
+/// behavior, so the setup takes it as a parameter.
+fn waterfall_setup(item_mode: LoaderMode) -> (Rc<QueuedHost>, RouterHandle) {
+    let queued = Rc::new(QueuedHost::default());
+    let mut tree = RouteTree::new();
+    let mut shop = node("shop", "/shop");
+    shop.has_loader = true;
+    tree.add_route(shop);
+    let mut item = node("item", "/shop/item");
+    item.parent = Some("shop".into());
+    item.has_loader = true;
+    item.loader_mode = item_mode;
+    tree.add_route(item);
+    tree.add_route(node("about", "/about"));
+    let handle = RouterHandle::new(
+        Location::new("/"),
+        navi_core::WindowKey(1),
+        Arc::new(tree),
+        queued.host(),
+    );
+    handle.install_current();
+    (queued, handle)
+}
+
+fn shop_key() -> rs_query::QueryKey {
+    rs_query::QueryKey::new("navi_loader").with("route", "shop")
+}
+
+fn item_key() -> rs_query::QueryKey {
+    rs_query::QueryKey::new("navi_loader").with("route", "item")
+}
+
+/// Registers a `shop` factory whose first run never completes on its own
+/// (only the cancellation seam ends it) and whose second run resolves
+/// instantly; plus a counted `item` factory that records whether the
+/// parent's data was already fetched when it spawned.
+fn register_two_phase_shop_item(handle: &RouterHandle, item_calls: Arc<AtomicUsize>) {
+    let shop_calls = Arc::new(AtomicUsize::new(0));
+    let parent_ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    handle.update(move |state| {
+        let shop_calls_for_factory = Arc::clone(&shop_calls);
+        let ready_for_shop = Arc::clone(&parent_ready);
+        let ready_for_item = Arc::clone(&parent_ready);
+        let calls = Arc::clone(&item_calls);
+        state.register_loader_factory(
+            "shop",
+            Arc::new(
+                move |_params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    let first = shop_calls_for_factory.fetch_add(1, Ordering::SeqCst) == 0;
+                    let ready_for_query = Arc::clone(&ready_for_shop);
+                    if first {
+                        rs_query::Query::new(shop_key(), || async move {
+                            std::future::pending::<()>().await;
+                            unreachable!("the pending shop fetch only ends through cancellation")
+                        })
+                    } else {
+                        rs_query::Query::new(shop_key(), move || {
+                            let ready_for_run = Arc::clone(&ready_for_query);
+                            async move {
+                                // The flag flips inside the fetch, strictly
+                                // before the run's completion handler can
+                                // release a deferred child.
+                                ready_for_run.store(true, Ordering::SeqCst);
+                                Ok::<_, rs_query::QueryError>(LoaderOutcome::Data(AnyData::new(
+                                    "shop".to_string(),
+                                )))
+                            }
+                        })
+                    }
+                },
+            ),
+        );
+        state.register_loader_factory(
+            "item",
+            Arc::new(
+                move |_params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    let observed = ready_for_item.load(Ordering::SeqCst);
+                    rs_query::Query::new(item_key(), move || async move {
+                        Ok::<_, rs_query::QueryError>(LoaderOutcome::Data(AnyData::new(format!(
+                            "item(parent_ready={observed})"
+                        ))))
+                    })
+                },
+            ),
+        );
+    });
+}
+
+/// Instant factories for both chain routes: `shop` resolves instantly,
+/// `item` counts its spawn (the factory runs synchronously at spawn time)
+/// and resolves instantly.
+fn register_instant_shop_item(handle: &RouterHandle, item_calls: Arc<AtomicUsize>) {
+    handle.update(move |state| {
+        state.register_loader_factory(
+            "shop",
+            Arc::new(
+                |_params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    rs_query::Query::new(shop_key(), || async move {
+                        Ok::<_, rs_query::QueryError>(LoaderOutcome::Data(AnyData::new(
+                            "shop".to_string(),
+                        )))
+                    })
+                },
+            ),
+        );
+        let calls = Arc::clone(&item_calls);
+        state.register_loader_factory(
+            "item",
+            Arc::new(
+                move |_params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    rs_query::Query::new(item_key(), || async move {
+                        Ok::<_, rs_query::QueryError>(LoaderOutcome::Data(AnyData::new(
+                            "item".to_string(),
+                        )))
+                    })
+                },
+            ),
+        );
+    });
+}
+
+/// Acceptance: the waterfall child's loader run does not spawn while the
+/// parent's run is in flight, and the parent's resolution is exactly what
+/// releases it (docs/feature-parity.md, Gap Analysis row "Parallel /
+/// waterfall loader control").
+#[test]
+fn test_waterfall_child_does_not_start_until_parent_resolves() {
+    let (queued, handle) = waterfall_setup(LoaderMode::Waterfall);
+    let item_calls = Arc::new(AtomicUsize::new(0));
+    register_two_phase_shop_item(&handle, Arc::clone(&item_calls));
+
+    // Phase A — deferral: the parent's run is in flight (pending forever);
+    // the child shows no badge and never called its factory.
+    handle.update(|state| {
+        state.navigate(Location::new("/shop/item"), &NavigateOptions::default());
+    });
+    assert_eq!(
+        handle.read().loader_status_for_route("shop"),
+        LoaderState::Loading,
+        "the parent run spawned at commit"
+    );
+    assert_eq!(
+        handle.read().loader_status_for_route("item"),
+        LoaderState::Idle,
+        "the waterfall child is deferred: no badge yet"
+    );
+    assert_eq!(
+        item_calls.load(Ordering::SeqCst),
+        0,
+        "no child factory call"
+    );
+
+    // End the pending run, then drain the cancellation cleanup.
+    assert_eq!(Navigator::new().cancel_pending_loaders(), 1);
+    queued.run_until_parked();
+    assert_eq!(item_calls.load(Ordering::SeqCst), 0);
+
+    // Phase B — release: the parent's second run resolves instantly; its
+    // completion is what spawns the child.
+    handle.update(|state| {
+        state.navigate(Location::new("/shop/item"), &NavigateOptions::default());
+    });
+    assert_eq!(
+        handle.read().loader_status_for_route("item"),
+        LoaderState::Idle,
+        "the re-plan defers the child again"
+    );
+    queued.run_until_parked();
+    assert_eq!(
+        handle.read().loader_status_for_route("shop"),
+        LoaderState::Ready
+    );
+    assert_eq!(
+        handle.read().loader_status_for_route("item"),
+        LoaderState::Ready,
+        "the child spawned after the parent resolved and landed its data"
+    );
+    assert_eq!(
+        item_calls.load(Ordering::SeqCst),
+        1,
+        "the child spawned exactly once, after the parent"
+    );
+}
+
+/// Regression of the default: without the waterfall opt-in both chain
+/// loaders spawn together at commit (the pre-row parallel behavior the
+/// core's `SpawnLoader` batch encodes). Badge writes are synchronous at
+/// spawn time, so both read `Loading` before anything drains.
+#[test]
+fn test_parallel_chain_loaders_spawn_together_by_default() {
+    let (queued, handle) = waterfall_setup(LoaderMode::Parallel);
+    let item_calls = Arc::new(AtomicUsize::new(0));
+    register_instant_shop_item(&handle, Arc::clone(&item_calls));
+
+    handle.update(|state| {
+        state.navigate(Location::new("/shop/item"), &NavigateOptions::default());
+    });
+    assert_eq!(
+        handle.read().loader_status_for_route("shop"),
+        LoaderState::Loading
+    );
+    assert_eq!(
+        handle.read().loader_status_for_route("item"),
+        LoaderState::Loading,
+        "a Parallel child spawns with the parent, before any drain"
+    );
+    queued.run_until_parked();
+    assert_eq!(item_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        handle.read().loader_status_for_route("item"),
+        LoaderState::Ready
+    );
+}
+
+/// Waterfall stops at the first failure: a parent run that errors never
+/// releases its deferred child.
+#[test]
+fn test_waterfall_parent_error_leaves_child_unstarted() {
+    let (queued, handle) = waterfall_setup(LoaderMode::Waterfall);
+    let item_calls = Arc::new(AtomicUsize::new(0));
+    handle.update(|state| {
+        state.register_loader_factory(
+            "shop",
+            Arc::new(
+                |_params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    rs_query::Query::new(shop_key(), || async move {
+                        Err::<LoaderOutcome<AnyData>, _>(rs_query::QueryError::Network(
+                            "shop is down".to_string(),
+                        ))
+                    })
+                },
+            ),
+        );
+        let calls = Arc::clone(&item_calls);
+        state.register_loader_factory(
+            "item",
+            Arc::new(
+                move |_params: &HashMap<String, String>, _search: &serde_json::Value| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    rs_query::Query::new(item_key(), || async move {
+                        Ok::<_, rs_query::QueryError>(LoaderOutcome::Data(AnyData::new(
+                            "item".to_string(),
+                        )))
+                    })
+                },
+            ),
+        );
+    });
+
+    handle.update(|state| {
+        state.navigate(Location::new("/shop/item"), &NavigateOptions::default());
+    });
+    assert_eq!(
+        handle.read().loader_status_for_route("item"),
+        LoaderState::Idle,
+        "the child is deferred behind the failing parent"
+    );
+    queued.run_until_parked();
+    assert!(matches!(
+        handle.read().loader_status_for_route("shop"),
+        LoaderState::Error(_)
+    ));
+    assert_eq!(
+        item_calls.load(Ordering::SeqCst),
+        0,
+        "the deferred child never spawned after the parent errored"
+    );
+    assert_eq!(
+        handle.read().loader_status_for_route("item"),
+        LoaderState::Idle,
+        "the child badge stays untouched"
+    );
+}
+
+/// A deferred child whose chain departs before the parent resolves is
+/// pruned at the next commit: it must never spawn for a stale match.
+#[test]
+fn test_waterfall_deferred_child_pruned_when_chain_departs() {
+    let (queued, handle) = waterfall_setup(LoaderMode::Waterfall);
+    let item_calls = Arc::new(AtomicUsize::new(0));
+    register_two_phase_shop_item(&handle, Arc::clone(&item_calls));
+
+    handle.update(|state| {
+        state.navigate(Location::new("/shop/item"), &NavigateOptions::default());
+    });
+    assert_eq!(
+        handle.read().loader_status_for_route("item"),
+        LoaderState::Idle
+    );
+
+    // Depart: the parent run is aborted, the deferred child is dropped.
+    handle.update(|state| {
+        state.navigate(Location::new("/about"), &NavigateOptions::default());
+    });
+    queued.run_until_parked();
+    assert_eq!(item_calls.load(Ordering::SeqCst), 0);
+
+    // A later commit replans from scratch: the child defers again.
+    handle.update(|state| {
+        state.navigate(Location::new("/shop/item"), &NavigateOptions::default());
+    });
+    assert_eq!(
+        handle.read().loader_status_for_route("item"),
+        LoaderState::Idle,
+        "the re-plan defers the child again"
+    );
+    assert_eq!(
+        Navigator::new().cancel_pending_loaders(),
+        1,
+        "the in-flight parent run is abortable"
+    );
+    queued.run_until_parked();
+    assert_eq!(
+        item_calls.load(Ordering::SeqCst),
+        0,
+        "no deferred child ever spawned for either match"
+    );
+}
+
+/// `cancel_pending_loaders` quiesces the whole loader surface: in-flight
+/// runs abort and deferred waterfall children are dropped, so nothing
+/// spawns after the cancel.
+#[test]
+fn test_cancel_pending_loaders_drops_deferred_children() {
+    let (queued, handle) = waterfall_setup(LoaderMode::Waterfall);
+    let item_calls = Arc::new(AtomicUsize::new(0));
+    register_two_phase_shop_item(&handle, Arc::clone(&item_calls));
+
+    handle.update(|state| {
+        state.navigate(Location::new("/shop/item"), &NavigateOptions::default());
+    });
+    assert_eq!(
+        handle.read().loader_status_for_route("item"),
+        LoaderState::Idle
+    );
+
+    assert_eq!(Navigator::new().cancel_pending_loaders(), 1);
+    queued.run_until_parked();
+    assert_eq!(
+        handle.read().loader_status_for_route("shop"),
+        LoaderState::Idle,
+        "the aborted run resets its badge"
+    );
+    assert_eq!(
+        handle.read().loader_status_for_route("item"),
+        LoaderState::Idle,
+        "the deferred child was dropped, not released behind the cancel"
+    );
+    assert_eq!(item_calls.load(Ordering::SeqCst), 0);
+}
+
+/// The transaction funnel (`RouterState::transact`) applies the same
+/// waterfall scheduling — one commit, one plan — and the parent's
+/// resolution is what releases the child.
+#[test]
+fn test_transact_applies_waterfall_scheduling() {
+    let (queued, handle) = waterfall_setup(LoaderMode::Waterfall);
+    let item_calls = Arc::new(AtomicUsize::new(0));
+    register_instant_shop_item(&handle, Arc::clone(&item_calls));
+
+    handle.update(|state| {
+        state.transact(&[NavOp::Push(Location::new("/shop/item"))]);
+    });
+    assert_eq!(
+        handle.read().loader_status_for_route("item"),
+        LoaderState::Idle,
+        "the transaction defers the waterfall child like navigate"
+    );
+    queued.run_until_parked();
+    assert_eq!(
+        handle.read().loader_status_for_route("shop"),
+        LoaderState::Ready
+    );
+    assert_eq!(
+        handle.read().loader_status_for_route("item"),
+        LoaderState::Ready,
+        "the parent's resolution released the child in the transaction path"
+    );
+    assert_eq!(item_calls.load(Ordering::SeqCst), 1);
 }
