@@ -71,6 +71,15 @@ mod tests {
         assert!(matches!(cloned, SuspenseState::Ready(v) if v == vec![1_u8, 2]));
         let error = SuspenseState::<u8>::Error("e".into());
         assert!(matches!(error.clone(), SuspenseState::Error(ref e) if e == "e"));
+        // The unit variants clone as themselves.
+        assert!(matches!(
+            SuspenseState::<u8>::Pending.clone(),
+            SuspenseState::Pending
+        ));
+        assert!(matches!(
+            SuspenseState::<u8>::Idle.clone(),
+            SuspenseState::Idle
+        ));
     }
 
     #[test]
