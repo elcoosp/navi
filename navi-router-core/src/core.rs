@@ -312,7 +312,7 @@ impl RouterCore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::route_tree::RoutePattern;
+    use crate::route_tree::{LoaderMode, RoutePattern};
 
     fn node(id: &str, pat: &str) -> RouteNode {
         RouteNode {
@@ -325,6 +325,7 @@ mod tests {
             loader_stale_time: None,
             loader_gc_time: None,
             preload_stale_time: None,
+            loader_mode: LoaderMode::Parallel,
             before_load: None,
             on_enter: None,
             on_leave: None,
