@@ -123,6 +123,26 @@ fn bench_path_is_active(c: &mut Criterion) {
     });
 }
 
+// Loader-outcome authoring seam (docs/feature-parity.md §1.2): the wrap the
+// `define_route!` factory pipes every awaited loader value through. The
+// Data arm allocates one `Arc` (the payload's `AnyData` box); the outcome
+// passthrough arms are move-only.
+fn bench_into_loader_outcome(c: &mut Criterion) {
+    use navi_router::{IntoLoaderOutcome, redirect};
+    c.bench_function("loader/into_loader_outcome_data", |b| {
+        b.iter(|| {
+            let value: Result<String, String> = Ok(black_box("payload".to_string()));
+            value.into_loader_outcome()
+        });
+    });
+    c.bench_function("loader/into_loader_outcome_redirect", |b| {
+        b.iter(|| {
+            let value = LoaderOutcome::<String>::Redirect(redirect(black_box("/about")));
+            value.into_loader_outcome()
+        });
+    });
+}
+
 fn bench_navigation(c: &mut Criterion) {
     // Replace navigations through the shared handle: one entry of history,
     // the full per-navigation adapter path (event dispatch, match, state).
@@ -241,6 +261,7 @@ criterion_group!(
     bench_read_state,
     bench_scroll_positions,
     bench_path_is_active,
+    bench_into_loader_outcome,
     bench_navigation,
     bench_loader_status,
     bench_loader_cancel_and_error,
