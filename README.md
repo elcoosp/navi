@@ -44,7 +44,9 @@ itself; GPUI subtrees remain reachable through quoin's `rsx!` escape hatch
 - **File‑based routing**: define routes intuitively via the filesystem.
 - **Nested layouts**: hierarchical layouts powered by `<Outlet>`.
 - **Loaders**: built‑in data fetching with caching, stale‑time, and garbage
-  collection (backed by [`rs-query`](https://github.com/elcoosp/rs-query)).
+  collection (backed by [`rs-query`](https://github.com/elcoosp/rs-query));
+  loaders author runtime outcomes directly — `Redirect` re-navigations and
+  `NotFound` fallbacks with a payload (feature‑parity §1.2).
 - **Suspense boundaries**: granular loading states using `Awaited`.
 - **`beforeLoad` hooks**: robust route guards with redirect/notFound support.
 - **Navigation blockers**: async/sync blockers to prevent data loss from
@@ -231,8 +233,9 @@ route_tree::register_routes(cx);
 
 ## Examples
 
-[`examples/`](https://github.com/elcoosp/navi/tree/main/examples) ships one shared demo (`demo-core`: routes, loaders,
-suspense, guards, search params, 404, devtools) with five thin hosts:
+[`examples/`](https://github.com/elcoosp/navi/tree/main/examples) ships one shared demo (`demo-core`: routes, loaders
+and loader outcomes, suspense, guards, search params, 404, devtools) with
+five thin hosts:
 
 | Example | Framework | Command |
 | :--- | :--- | :--- |
@@ -283,13 +286,26 @@ define_route!(
     params: UserParams,
     search: UserSearch,
     data: User,
-    loader: |params, executor| async move { /* fetch data */ },
+    loader: |params| async move { /* fetch data */ },
+    // Loader outcomes (feature‑parity §1.2): a loader may return
+    // `Result<Data, E>` (historical shape — `Err` surfaces through the
+    // loader-error boundary) or `LoaderOutcome::…` to author a runtime
+    // outcome directly:
+    //   `LoaderOutcome::Redirect(redirect("/login"))` re-navigates,
+    //   `LoaderOutcome::NotFound(not_found().with_data(payload))`
+    //     records `not_found_data` and lands on the 404 route.
     before_load: |ctx| async move { BeforeLoadResult::Ok },
     on_enter: |loc| log::info!("entered"),
     on_leave: |loc| log::info!("left"),
     stale_time: Duration::from_secs(60),
     gc_time: Duration::from_secs(300),
     meta: { /* custom metadata */ },
+    // Route context (feature‑parity §1.8): the closure runs at commit
+    // time (loader-less routes) or when the loader lands (loader-bearing
+    // routes) and its value is served by `use_route_context!`. It receives
+    // `RouteContextArgs { parent_context, params, loader_data }` — the
+    // nearest ancestor's cached context chains in through `parent_context`.
+    context: |args: RouteContextArgs| serde_json::json!({ "title": "Users" }),
     // `defaultSearch`: fills every param missing from the incoming URL
     // at navigate time (the caller's params always win; ancestors fill
     // first, so deeper routes win for the same key).
