@@ -822,9 +822,11 @@ mod tests {
         let mut page = node("page", "/page");
         page.search_middlewares
             .push(std::sync::Arc::new(|search: &mut serde_json::Value| {
-                let Some(obj) = search.as_object_mut() else {
-                    return;
-                };
+                // `resolve_search` materializes the committed value as an
+                // object before the middleware chain runs.
+                let obj = search
+                    .as_object_mut()
+                    .expect("committed search is an object");
                 // Normalize the param to an i64 and drop the debug param
                 // (the strip-style middleware shape).
                 let coerced = obj.remove("page").map_or(1, |raw| match raw {
@@ -854,6 +856,54 @@ mod tests {
             core.current_location().search,
             serde_json::json!({ "page": 1 }),
             "coercion fallback applies when the param is absent"
+        );
+
+        // Every coercion arm, driven through hand-built locations so the
+        // raw JSON shapes reach the middleware deterministically: a string
+        // parses, a number carries, any other scalar falls back to 1.
+        let mut string_param = Location::new("/page");
+        string_param.search = serde_json::json!({ "page": "42" });
+        core.navigate(string_param, &NavigateOptions::default());
+        assert_eq!(
+            core.current_location().search,
+            serde_json::json!({ "page": 42 }),
+            "string page params coerce through the middleware"
+        );
+
+        let mut number_param = Location::new("/page");
+        number_param.search = serde_json::json!({ "page": 9 });
+        core.navigate(number_param, &NavigateOptions::default());
+        assert_eq!(
+            core.current_location().search,
+            serde_json::json!({ "page": 9 }),
+            "an integral number carries through as_i64"
+        );
+
+        let mut other_param = Location::new("/page");
+        other_param.search = serde_json::json!({ "page": [7] });
+        core.navigate(other_param, &NavigateOptions::default());
+        assert_eq!(
+            core.current_location().search,
+            serde_json::json!({ "page": 1 }),
+            "array-shaped params hit the fallback arm"
+        );
+
+        core.navigate(Location::new("/page?debug=1"), &NavigateOptions::default());
+        assert_eq!(
+            core.current_location().search,
+            serde_json::json!({ "page": 1 }),
+            "absent page params coerce to the default"
+        );
+
+        // A non-object search (plain array) is materialized into an object
+        // before the middleware chain runs, so the shape is stable.
+        let mut array_search = Location::new("/page");
+        array_search.search = serde_json::json!([1, 2]);
+        core.navigate(array_search, &NavigateOptions::default());
+        assert_eq!(
+            core.current_location().search,
+            serde_json::json!({ "page": 1 }),
+            "non-object searches normalize to objects through the chain"
         );
     }
 
