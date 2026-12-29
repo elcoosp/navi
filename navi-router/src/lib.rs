@@ -46,6 +46,6 @@ pub use components::{
 };
 pub use navigator::Navigator;
 pub use state::{
-    AnyData, LoaderError, LoaderOutcome, LoaderState, NotFoundMode, RouteDef, RouterEvent,
-    RouterHandle, RouterHost, RouterOptions, RouterState,
+    AnyData, IntoLoaderOutcome, LoaderError, LoaderOutcome, LoaderState, NOT_FOUND_PATH,
+    NotFoundMode, RouteDef, RouterEvent, RouterHandle, RouterHost, RouterOptions, RouterState,
 };
