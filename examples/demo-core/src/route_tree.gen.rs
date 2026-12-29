@@ -11,6 +11,8 @@
 #[path = "routes/search.rs"] pub mod search;
 #[path = "routes/slow.rs"] pub mod slow;
 #[path = "routes/users/$id.rs"] pub mod users_param_id;
+#[path = "routes/wf/item.rs"] pub mod wf_item;
+#[path = "routes/wf/mod.rs"] pub mod wf;
 
 /// Build the route tree with all discovered routes.
 pub fn build_route_tree() -> navi_router::RouteTree {
@@ -76,6 +78,18 @@ let mut tree = navi_router::RouteTree::new();
         tree.add_route(node);
     }
 
+    {
+        let mut node = wf_item::WfItemRoute::build_node();
+        node.parent = Some("WfRoute".into());
+        tree.add_route(node);
+    }
+
+    {
+        let mut node = wf::WfRoute::build_node();
+        node.parent = Some("RootRoute".into());
+        tree.add_route(node);
+    }
+
     tree
 }
 
@@ -92,4 +106,6 @@ invalidate::InvalidateRoute::register();
 search::SearchRoute::register();
 slow::SlowRoute::register();
 users_param_id::UsersParamIdRoute::register();
+wf_item::WfItemRoute::register();
+wf::WfRoute::register();
 }
