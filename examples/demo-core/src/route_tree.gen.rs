@@ -8,6 +8,7 @@
 #[path = "routes/guarded.rs"] pub mod guarded;
 #[path = "routes/index.rs"] pub mod index;
 #[path = "routes/invalidate.rs"] pub mod invalidate;
+#[path = "routes/loader_outcome.rs"] pub mod loader_outcome;
 #[path = "routes/search.rs"] pub mod search;
 #[path = "routes/slow.rs"] pub mod slow;
 #[path = "routes/users/$id.rs"] pub mod users_param_id;
@@ -61,6 +62,12 @@ let mut tree = navi_router::RouteTree::new();
     }
 
     {
+        let mut node = loader_outcome::LoaderOutcomeRoute::build_node();
+        node.parent = Some("RootRoute".into());
+        tree.add_route(node);
+    }
+
+    {
         let mut node = search::SearchRoute::build_node();
         node.parent = Some("RootRoute".into());
         tree.add_route(node);
@@ -103,6 +110,7 @@ error_demo::ErrorDemoRoute::register();
 guarded::GuardedRoute::register();
 index::IndexRoute::register();
 invalidate::InvalidateRoute::register();
+loader_outcome::LoaderOutcomeRoute::register();
 search::SearchRoute::register();
 slow::SlowRoute::register();
 users_param_id::UsersParamIdRoute::register();
