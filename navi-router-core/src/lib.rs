@@ -18,8 +18,8 @@ pub use history::History;
 pub use location::{Location, NavigateOptions, ScrollIntoViewOptions, ViewTransitionOptions};
 pub use redirect::{NotFound, Redirect, not_found, redirect};
 pub use route_tree::{
-    BeforeLoadContext, BeforeLoadResult, MatchResult, RouteContextArgs, RouteNode, RoutePattern,
-    RouteTree, RouteTreeError, Segment,
+    BeforeLoadContext, BeforeLoadResult, LoaderMode, MatchResult, PlannedLoaderStart,
+    RouteContextArgs, RouteNode, RoutePattern, RouteTree, RouteTreeError, Segment,
 };
 pub use state_types::AnyData;
 pub use validation::{ValidateSearch, ValidationError, ValidationResult};
