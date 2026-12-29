@@ -386,6 +386,17 @@ pub struct RouterState {
     pending_waterfall: PendingWaterfall,
     /// Monotonic loader-run id backing the generation guard above.
     loader_run_seq: u64,
+    /// Armed hover-intent preload (docs/feature-parity.md §3.2,
+    /// gap-analysis row "Link component": "no `preload` on hover actually
+    /// cancels"): the armed href and its generation. At most one intent is
+    /// armed at a time — the pointer hovers exactly one link, and a second
+    /// link's arm is the router's mouse-leave signal for the departed one.
+    /// The `Link`'s delayed commit fires only while this entry still holds
+    /// its generation; a cancel, a superseding arm or a committed
+    /// navigation drops it.
+    armed_intent_preload: Option<(String, u64)>,
+    /// Monotonic generation backing [`RouterState::arm_intent_preload`].
+    next_intent_generation: u64,
     /// Framework-agnostic host seam (repaint + UI-thread spawn).
     pub host: RouterHost,
     /// Opaque window identity for `navi-core`'s context tree.
@@ -657,6 +668,8 @@ impl RouterState {
             loader_run_gens: FxHashMap::default(),
             pending_waterfall: FxHashMap::default(),
             loader_run_seq: 0,
+            armed_intent_preload: None,
+            next_intent_generation: 0,
         };
         state.refresh_match_caches();
         state
@@ -672,6 +685,7 @@ impl RouterState {
             self.current_match = self.core.current_match.clone();
             self.refresh_match_caches();
             self.cancel_departed_loaders(&previous_ids);
+            self.cancel_armed_intent_preloads();
             let to_loc = self.current_location();
             self.fire_lifecycle_hooks(&previous_ids, &from_loc, &to_loc);
         }
@@ -686,6 +700,7 @@ impl RouterState {
             self.current_match = self.core.current_match.clone();
             self.refresh_match_caches();
             self.cancel_departed_loaders(&previous_ids);
+            self.cancel_armed_intent_preloads();
             let to_loc = self.current_location();
             self.fire_lifecycle_hooks(&previous_ids, &from_loc, &to_loc);
         }
@@ -699,6 +714,7 @@ impl RouterState {
         self.current_match = self.core.current_match.clone();
         self.refresh_match_caches();
         self.cancel_departed_loaders(&previous_ids);
+        self.cancel_armed_intent_preloads();
         let to_loc = self.current_location();
         self.fire_lifecycle_hooks(&previous_ids, &from_loc, &to_loc);
     }
@@ -882,6 +898,7 @@ impl RouterState {
                     state.current_match = state.core.current_match.clone();
                     state.refresh_match_caches();
                     state.cancel_departed_loaders(&previous_ids);
+                    state.cancel_armed_intent_preloads();
                     state.handle_navigation_effects(effects);
                     state.fire_lifecycle_hooks(&previous_ids, &from_loc, &to_loc);
                 });
@@ -895,6 +912,7 @@ impl RouterState {
         self.current_match = self.core.current_match.clone();
         self.refresh_match_caches();
         self.cancel_departed_loaders(&previous_ids);
+        self.cancel_armed_intent_preloads();
         self.handle_navigation_effects(effects);
         if let Some(from_loc) = &from {
             self.fire_lifecycle_hooks(&previous_ids, from_loc, &loc);
@@ -1039,6 +1057,7 @@ impl RouterState {
         self.current_match = self.core.current_match.clone();
         self.refresh_match_caches();
         self.cancel_departed_loaders(&previous_ids);
+        self.cancel_armed_intent_preloads();
         self.handle_navigation_effects(effects);
         if let (Some(from_loc), Some(to_loc)) = (from.as_ref(), &to) {
             self.fire_lifecycle_hooks(&previous_ids, from_loc, to_loc);
@@ -1113,6 +1132,71 @@ impl RouterState {
                 }
             }));
         }
+    }
+
+    /// Arms a hover-intent preload for `href` and returns the intent's
+    /// generation (docs/feature-parity.md §3.2: the gap-analysis row
+    /// "Link component" pins "no `preload` on hover actually cancels").
+    ///
+    /// Arming supersedes every other armed href: quoin adapters dispatch
+    /// mouse moves only to the hovered element, so a second link's arm is
+    /// the router's signal that the pointer departed the first one — the
+    /// mouse-leave the adapter cannot emit itself. Repeat arms for the
+    /// same href return the same generation: the intent delay runs from
+    /// hover entry, not from the last mouse move.
+    pub fn arm_intent_preload(&mut self, href: &str) -> u64 {
+        if let Some((armed, generation)) = &self.armed_intent_preload
+            && armed == href
+        {
+            return *generation;
+        }
+        self.next_intent_generation += 1;
+        self.armed_intent_preload = Some((href.to_string(), self.next_intent_generation));
+        self.next_intent_generation
+    }
+
+    /// Commits an armed intent whose generation is still current: runs the
+    /// loader through [`RouterState::preload_location`] and consumes the
+    /// armed entry. Returns `false` when the intent was cancelled, superseded
+    /// by another href's arm, or drained by a committed navigation — the
+    /// delayed task the `Link` spawned on hover then does nothing.
+    pub fn commit_intent_preload(
+        &mut self,
+        href: &str,
+        generation: u64,
+        target: &Location,
+    ) -> bool {
+        match &self.armed_intent_preload {
+            Some((armed, armed_generation)) if armed == href && *armed_generation == generation => {
+                self.armed_intent_preload = None;
+                self.preload_location(target);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Cancels an armed intent (docs/feature-parity.md §3.2: "on mouse
+    /// leave, drop the task to cancel"). Reports whether one was armed.
+    /// The href re-arms cleanly afterwards: the intent never marked itself
+    /// started, so cancelling leaves no residue in the link's dedup
+    /// registry.
+    pub fn cancel_intent_preload(&mut self, href: &str) -> bool {
+        match &self.armed_intent_preload {
+            Some((armed, _)) if armed == href => {
+                self.armed_intent_preload = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Cancels every armed intent and reports how many hrefs were released.
+    /// The knob for hosts that observe a real pointer-leave (adapters with
+    /// hover callbacks, deep-link handovers) and for committed navigations,
+    /// which supersede pending hover preloads wholesale.
+    pub fn cancel_armed_intent_preloads(&mut self) -> usize {
+        usize::from(self.armed_intent_preload.take().is_some())
     }
 
     #[must_use]
