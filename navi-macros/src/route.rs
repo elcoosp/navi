@@ -61,6 +61,7 @@ struct RouteArgs {
     node_constructor: Option<Expr>,
     stale_time: Option<Expr>,
     gc_time: Option<Expr>,
+    loader_mode: Option<Expr>,
     is_layout: bool,
     is_index: bool,
     parent: Option<LitStr>,
@@ -84,6 +85,7 @@ fn parse_route_args(name: &Ident, fields: Punctuated<Field, Token![,]>) -> syn::
     let mut node_constructor: Option<Expr> = None;
     let mut stale_time: Option<Expr> = None;
     let mut gc_time: Option<Expr> = None;
+    let mut loader_mode: Option<Expr> = None;
     let mut is_layout: Option<LitBool> = None;
     let mut is_index: Option<LitBool> = None;
     let mut parent: Option<LitStr> = None;
@@ -115,6 +117,7 @@ fn parse_route_args(name: &Ident, fields: Punctuated<Field, Token![,]>) -> syn::
         assign!(field, "component", component, Type);
         assign!(field, "stale_time", stale_time, Expr);
         assign!(field, "gc_time", gc_time, Expr);
+        assign!(field, "loader_mode", loader_mode, Expr);
         assign!(field, "is_layout", is_layout, LitBool);
         assign!(field, "is_index", is_index, LitBool);
         assign!(field, "before_load", before_load, Expr);
@@ -156,6 +159,7 @@ fn parse_route_args(name: &Ident, fields: Punctuated<Field, Token![,]>) -> syn::
         node_constructor,
         stale_time,
         gc_time,
+        loader_mode,
         is_layout: is_layout.is_some_and(|b| b.value),
         is_index: is_index.is_some_and(|b| b.value),
         parent,
@@ -317,6 +321,13 @@ fn expand(name: &Ident, args: &RouteArgs) -> TokenStream2 {
         .as_ref()
         .map(|e| quote! { Some(#e) })
         .unwrap_or(quote! { None });
+    // Loader execution mode (Parallel / waterfall loader control row): the
+    // key takes any `LoaderMode` expression; routes without the key run in
+    // the default parallel batch.
+    let loader_mode_impl = args
+        .loader_mode
+        .clone()
+        .unwrap_or_else(|| syn::parse_quote! { navi_router::LoaderMode::Parallel });
 
     let register_loader_call = if has_loader {
         quote! {
@@ -400,6 +411,7 @@ fn expand(name: &Ident, args: &RouteArgs) -> TokenStream2 {
                     loader_stale_time: #stale_time_impl,
                     loader_gc_time: #gc_time_impl,
                     preload_stale_time: None,
+                    loader_mode: #loader_mode_impl,
                     before_load: Self::before_load_fn(),
                     on_enter: #on_enter_impl,
                     on_leave: #on_leave_impl,
