@@ -298,4 +298,26 @@ mod window_context_tests {
         destroy_window(window_id);
         assert!(consume::<String>(window_id).is_none());
     }
+    #[test]
+    fn test_window_layers_subscribe_and_notify() {
+        let window = WindowKey(77);
+        init_window(window);
+        push_layer(window);
+        pop_layer(window);
+        push_layer(window);
+
+        let fired = Arc::new(AtomicUsize::new(0));
+        let fired_clone = Arc::clone(&fired);
+        subscribe::<String>(window, move || {
+            fired_clone.fetch_add(1, Ordering::SeqCst);
+        });
+        provide(window, "hello".to_string());
+        assert_eq!(
+            fired.load(Ordering::SeqCst),
+            1,
+            "the subscriber fired on provide"
+        );
+        assert_eq!(consume::<String>(window), Some("hello".to_string()));
+        destroy_window(window);
+    }
 }
