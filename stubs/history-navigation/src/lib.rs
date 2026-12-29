@@ -123,7 +123,7 @@ impl<T: Send + Sync + 'static> History<T> {
     /// the browser's `popstate` event after a user back-swipe.
     ///
     /// The default [`InMemory`] backend never fires the callback; the wasm
-    /// [`Browser`] backend fires it on every `popstate` re-sync. Callbacks
+    /// `Browser` backend fires it on every `popstate` re-sync. Callbacks
     /// must not re-enter the history synchronously.
     pub fn on_external_move(&mut self, cb: ExternalMoveFn<T>) {
         self.backend.on_external_move(cb);
