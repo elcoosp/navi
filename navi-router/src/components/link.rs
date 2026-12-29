@@ -20,6 +20,10 @@ pub enum PreloadType {
     /// [`PreloadType::Render`].
     Viewport,
     /// Preload on hover (first mouse move over the link), after the delay.
+    /// The delayed preload commits only while the hover intent stays armed
+    /// (docs/feature-parity.md §3.2): hovering a different link, a
+    /// committed navigation or an explicit
+    /// [`RouterState::cancel_intent_preload`] cancels it before it fires.
     Intent,
     /// Preload as soon as the link renders.
     #[default]
@@ -53,6 +57,18 @@ fn mark_preload_started(href: &str) -> bool {
         started.clear();
     }
     started.insert(href.to_string())
+}
+
+/// Read-only probe of the dedup registry: a href whose preload already ran
+/// never re-arms its hover intent. Distinct from [`mark_preload_started`],
+/// which takes the slot: the intent path only marks when the delayed commit
+/// actually fires, so a cancelled intent (docs/feature-parity.md §3.2)
+/// releases the href for a later hover.
+fn preload_started(href: &str) -> bool {
+    PRELOAD_STARTED
+        .lock()
+        .expect("preload registry lock")
+        .contains(href)
 }
 
 /// TanStack-style segment-boundary prefix match: `/users` is active for
@@ -265,8 +281,9 @@ impl Link {
         });
 
         // Preload strategies. `Render`/`Viewport` kick off during this
-        // build; `Intent` arms a hover handler that starts the preload
-        // after a delay.
+        // build; `Intent` arms a hover handler whose delayed commit fires
+        // only while the intent stays armed (docs/feature-parity.md §3.2:
+        // "on mouse leave, drop the task to cancel").
         match self.preload {
             Some(PreloadType::Render | PreloadType::Viewport) => {
                 if !disabled
@@ -298,17 +315,34 @@ impl Link {
             let intent_href = href.clone();
             let intent_target = target.clone();
             builder = builder.on_mouse_move(move |_ctx| {
-                if disabled || !mark_preload_started(&intent_href) {
+                if disabled || preload_started(&intent_href) {
                     return;
                 }
                 let Some(handle) = RouterHandle::try_current() else {
                     return;
                 };
+                // Arm through the router's intent registry
+                // (docs/feature-parity.md §3.2: "on mouse leave, drop the
+                // task to cancel"). Arming supersedes the departed link's
+                // intent — the mouse-leave signal quoin adapters cannot
+                // emit — and yields the generation the delayed commit must
+                // present. The dedup slot is taken only when the commit
+                // actually fires, so a cancelled intent releases the href.
+                let generation = handle.update(|state| state.arm_intent_preload(&intent_href));
                 let intent_target = intent_target.clone();
+                // The handler is an `Fn` (quoin re-fires it on every mouse
+                // move), so the async block captures per-call clones: moving
+                // the captured href itself would consume the closure.
+                let commit_href = intent_href.clone();
                 let spawn = handle.host().spawn;
                 spawn(Box::pin(async move {
                     quoin_core::sleep(delay).await;
-                    handle.update(|state| state.preload_location(&intent_target));
+                    let committed = handle.update(|state| {
+                        state.commit_intent_preload(&commit_href, generation, &intent_target)
+                    });
+                    if committed {
+                        mark_preload_started(&commit_href);
+                    }
                 }));
             });
         }
@@ -396,5 +430,16 @@ mod tests {
         assert!(!is_external_href("/users"));
         assert!(!is_external_href("//example.com"));
         assert!(!is_external_href("users/42"));
+    }
+
+    #[test]
+    fn test_preload_started_peek_ignores_unmarked_hrefs() {
+        // docs/feature-parity.md §3.2: the intent path arms through
+        // `preload_started` (read-only) and takes the dedup slot only at
+        // commit time, so a href that never committed stays re-armable.
+        let href = format!("peek-{}", std::process::id());
+        assert!(!preload_started(&href), "never-committed href peeks false");
+        assert!(mark_preload_started(&href), "first mark takes the slot");
+        assert!(preload_started(&href), "committed href peeks true");
     }
 }
