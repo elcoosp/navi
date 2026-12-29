@@ -1,9 +1,9 @@
 // Re-export all core types for backward compatibility
 pub use navi_router_core::{
-    Blocker, BlockerDecision, BlockerId, History, Location, MatchResult, NavOp, NavigateOptions,
-    NavigationEffect, NotFound, Redirect, RouteNode, RoutePattern, RouteTree, RouterCore,
-    ScrollIntoViewOptions, Segment, ValidateSearch, ValidationError, ValidationResult,
-    ViewTransitionOptions, not_found, redirect,
+    Blocker, BlockerDecision, BlockerId, History, LoaderMode, Location, MatchResult, NavOp,
+    NavigateOptions, NavigationEffect, NotFound, PlannedLoaderStart, Redirect, RouteNode,
+    RoutePattern, RouteTree, RouterCore, ScrollIntoViewOptions, Segment, ValidateSearch,
+    ValidationError, ValidationResult, ViewTransitionOptions, not_found, redirect,
 };
 
 // Nested search-param helpers, gated on the `nested-search` feature.
@@ -14,8 +14,8 @@ pub use navi_router_core::location::{parse_query_nested, query_to_string};
 pub mod route_tree {
     pub use navi_router_core::route_tree::BeforeLoadFn;
     pub use navi_router_core::route_tree::{
-        BeforeLoadContext, BeforeLoadResult, RouteContextArgs, RouteNode, RoutePattern, RouteTree,
-        Segment,
+        BeforeLoadContext, BeforeLoadResult, LoaderMode, RouteContextArgs, RouteNode, RoutePattern,
+        RouteTree, Segment,
     };
 }
 
