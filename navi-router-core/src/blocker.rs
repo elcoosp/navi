@@ -192,5 +192,11 @@ mod tests {
     fn test_with_before_unload() {
         let blocker = Blocker::new_sync(|_, _| false).with_before_unload();
         assert!(blocker.enable_before_unload);
+        // The predicate still decides: the before-unload flag only opts
+        // the host into beforeunload plumbing, it does not block.
+        let from = Location::new("/from");
+        let to = Location::new("/to");
+        let allow = block_on(blocker.should_allow(&from, &to));
+        assert!(allow);
     }
 }
