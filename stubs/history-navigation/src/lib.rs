@@ -410,10 +410,46 @@ mod tests {
         let _moved_back = history.back();
         let _moved_forward = history.forward();
         history.go(-1);
+        // Polling reports no out-of-band move either (the no-op contract).
+        assert!(!history.poll_external_moves());
         assert_eq!(
             calls.load(Ordering::SeqCst),
             0,
             "the no-op backend has no external moves"
         );
+    }
+
+    #[test]
+    fn test_recording_backend_boundary_moves() {
+        let (backend, counters) = Recording::new(0);
+        let mut history = History::with_backend(Box::new(backend));
+        // Back at the seeded start reports no move.
+        assert!(!history.back(), "back at the seeded start");
+        history.push(1);
+        // Forward at the fresh end reports no move.
+        assert!(!history.forward(), "forward at the fresh end");
+        // go() clamps past either end through the backend's cursor.
+        history.go(100);
+        assert_eq!(*history.current(), 1, "clamped to the last entry");
+        assert!(history.can_go_back());
+        assert!(!history.can_go_forward());
+        history.go(isize::MIN);
+        assert_eq!(*history.current(), 0, "wrapped to the first entry");
+        assert!(!history.is_empty(), "the backend owns the emptiness answer");
+        // Polling the default seam reports no out-of-band moves.
+        assert!(!history.poll_external_moves());
+        let counters = counters.lock().expect("counters");
+        assert_eq!((counters.back, counters.forward), (1, 1));
+        assert_eq!(counters.go, 2, "both clamping moves routed through");
+    }
+
+    #[test]
+    fn test_default_backend_go_wraps_to_first_entry() {
+        // `go` past the negative end clamps to the first entry (the
+        // InMemory contract the router core's model-based suite pins).
+        let mut history = History::new("/");
+        history.push("/a");
+        history.go(isize::MIN);
+        assert_eq!(*history.current(), "/");
     }
 }
