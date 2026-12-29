@@ -2516,7 +2516,7 @@ dependencies = [
 [[package]]
 name = "gpui-base"
 version = "1.2.0"
-source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#eda6f64695bed46a138fbbe2a0a5acf95b498af0"
+source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#624128a2f051ba43c87a2c82c9b4c61e78c44244"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -2558,7 +2558,7 @@ dependencies = [
 [[package]]
 name = "gpui-component"
 version = "1.2.0"
-source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#eda6f64695bed46a138fbbe2a0a5acf95b498af0"
+source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#624128a2f051ba43c87a2c82c9b4c61e78c44244"
 dependencies = [
  "anyhow",
  "core-text",
@@ -2580,7 +2580,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "once_cell",
- "paste",
+ "pastey 0.2.3",
  "raw-window-handle",
  "regex",
  "resvg",
@@ -2605,7 +2605,7 @@ dependencies = [
 [[package]]
 name = "gpui-component-macros"
 version = "1.2.0"
-source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#eda6f64695bed46a138fbbe2a0a5acf95b498af0"
+source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#624128a2f051ba43c87a2c82c9b4c61e78c44244"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -2978,7 +2978,7 @@ dependencies = [
 [[package]]
 name = "gpui-kit"
 version = "1.2.0"
-source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#eda6f64695bed46a138fbbe2a0a5acf95b498af0"
+source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#624128a2f051ba43c87a2c82c9b4c61e78c44244"
 dependencies = [
  "gpui",
  "gpui-base",
@@ -2994,7 +2994,7 @@ dependencies = [
 [[package]]
 name = "gpui-kit-assets"
 version = "1.2.0"
-source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#eda6f64695bed46a138fbbe2a0a5acf95b498af0"
+source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#624128a2f051ba43c87a2c82c9b4c61e78c44244"
 dependencies = [
  "anyhow",
  "gpui",
