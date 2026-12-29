@@ -185,6 +185,14 @@ type LoaderFactory = Arc<
         + Sync,
 >;
 
+/// One deferred waterfall child's spawn payload: the route id plus the
+/// params the `SpawnLoader` effect captured at commit time.
+type WaterfallSpawn = (String, HashMap<String, String>);
+
+/// Deferred waterfall children keyed by the parent loader route they wait
+/// for (see [`RouterState::pending_waterfall`]).
+type PendingWaterfall = FxHashMap<String, Vec<WaterfallSpawn>>;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum LoaderState {
     Idle,
@@ -367,6 +375,15 @@ pub struct RouterState {
     /// cancellation cleanup drains late. Entries are bounded by the number
     /// of routes that ever registered a loader factory.
     loader_run_gens: FxHashMap<String, u64>,
+    /// Waterfall children deferred behind a parent loader run
+    /// (docs/feature-parity.md, gap-analysis row "Parallel / waterfall
+    /// loader control"): keyed by the parent route id the child waits for,
+    /// holding the child's spawn payload in chain order. A parent's run
+    /// resolving with data releases its children; a run that ends any
+    /// other way (error, redirect, not-found) drops them. Every commit
+    /// clears the map and re-registers from the fresh plan, so entries
+    /// never outlive their match.
+    pending_waterfall: PendingWaterfall,
     /// Monotonic loader-run id backing the generation guard above.
     loader_run_seq: u64,
     /// Framework-agnostic host seam (repaint + UI-thread spawn).
@@ -638,6 +655,7 @@ impl RouterState {
             loader_key_cache_params: OnceCell::new(),
             inflight_loaders: FxHashMap::default(),
             loader_run_gens: FxHashMap::default(),
+            pending_waterfall: FxHashMap::default(),
             loader_run_seq: 0,
         };
         state.refresh_match_caches();
@@ -885,10 +903,33 @@ impl RouterState {
     }
 
     fn handle_navigation_effects(&mut self, effects: Vec<NavigationEffect>) {
+        // Waterfall scheduling (docs/feature-parity.md, gap-analysis row
+        // "Parallel / waterfall loader control"). Every commit replans from
+        // scratch: deferred children registered by an earlier commit are
+        // stale (their match is gone), so the map is cleared and re-filled
+        // only by this batch's `SpawnLoader` effects. `Parallel` routes
+        // spawn immediately — the pre-existing behavior; a `Waterfall`
+        // route registers behind its nearest loader-bearing ancestor and
+        // starts when that parent's run resolves with data.
+        self.pending_waterfall.clear();
+        let plan: FxHashMap<String, Option<String>> = self
+            .route_tree
+            .plan_loader_starts(&self.matched_ancestor_ids())
+            .into_iter()
+            .map(|p| (p.route_id, p.waits_for))
+            .collect();
         for effect in effects {
             match effect {
                 NavigationEffect::SpawnLoader { route_id, params } => {
-                    self.spawn_loader_run(&route_id, &params);
+                    match plan.get(&route_id).cloned().flatten() {
+                        None => self.spawn_loader_run(&route_id, &params),
+                        Some(parent) => {
+                            self.pending_waterfall
+                                .entry(parent)
+                                .or_default()
+                                .push((route_id, params));
+                        }
+                    }
                 }
                 NavigationEffect::Redirect { to, replace } => {
                     // Direct call: we are already inside `update`, so a
@@ -1351,8 +1392,13 @@ impl RouterState {
 
     /// Aborts every in-flight navigation loader run; returns the number of
     /// runs aborted. Preloads never register runs (they are fire-and-forget
-    /// by design), so only navigation/retry runs end here.
+    /// by design), so only navigation/retry runs end here. Deferred
+    /// waterfall children (docs/feature-parity.md, gap-analysis row
+    /// "Parallel / waterfall loader control") are dropped as well — with
+    /// their parents' runs cancelled nothing would ever release them — but
+    /// they are not counted: they never started.
     pub fn cancel_pending_loaders(&mut self) -> usize {
+        self.pending_waterfall.clear();
         let mut aborted = 0;
         for (_, (token, _)) in self.inflight_loaders.drain() {
             token.cancel();
@@ -1393,9 +1439,15 @@ impl RouterState {
     /// `LoaderOutcome` path and clears the stale flag. An in-flight run of
     /// the route is aborted first so the fresh run is the only writer of
     /// the cache key, and the stale run's late cancellation cleanup is
-    /// barred from the fresh run's badge (see [`Self::run_owns_badge`]).
+    /// barred from the fresh run's badge (see `Self::run_owns_badge`).
     /// Routes without a factory (or with no match) are skipped. Returns
     /// the number of loaders invalidated and re-run.
+    ///
+    /// Refresh semantics differ from navigation: this is a data refresh of
+    /// routes that are already active, so the re-runs always go out in
+    /// parallel — the per-route waterfall mode orders a navigation's
+    /// initial loader batch (see `Self::handle_navigation_effects`), not
+    /// the invalidation sweep.
     pub fn invalidate(&mut self) -> usize {
         let Some((params, _)) = self.current_match.clone() else {
             return 0;
@@ -1516,6 +1568,11 @@ impl RouterState {
                                 state
                                     .loader_states
                                     .insert(badge_route_id.clone(), LoaderState::Ready);
+                                // The run resolved with data: release the
+                                // waterfall children waiting on it (a
+                                // superseded run owns no badge and releases
+                                // nothing; its replacement will).
+                                state.release_pending_children(&badge_route_id);
                             }
                         });
                         handle.refresh();
@@ -1528,6 +1585,9 @@ impl RouterState {
                                 state
                                     .loader_states
                                     .insert(badge_route_id.clone(), LoaderState::Ready);
+                                // The chain's waterfall stops at the
+                                // redirect: no deferred child starts.
+                                state.drop_pending_children(&badge_route_id);
                             }
                         });
                         let nav = crate::Navigator::from_handle(&handle);
@@ -1541,6 +1601,9 @@ impl RouterState {
                             let owns_badge = state.run_owns_badge(&badge_route_id, run_gen);
                             state.not_found_data = not_found.data;
                             if owns_badge {
+                                // Not-found stops the waterfall before the
+                                // badge write moves the route id.
+                                state.drop_pending_children(&badge_route_id);
                                 state
                                     .loader_states
                                     .insert(badge_route_id, LoaderState::Ready);
@@ -1559,7 +1622,10 @@ impl RouterState {
                     // Idle and the registry entry is gone — unless a newer
                     // run already took the route over (invalidate cancels
                     // and immediately re-spawns), whose badge this stale
-                    // cleanup must not clobber.
+                    // cleanup must not clobber. Deferred waterfall children
+                    // are kept: the successor run (invalidate's replacement)
+                    // releases them when it resolves; a departed chain drops
+                    // them at its next commit.
                     handle.update(move |state| {
                         if state.run_owns_badge(&badge_route_id, run_gen) {
                             state
@@ -1576,6 +1642,9 @@ impl RouterState {
                     log::error!("Loader error for {badge_route_id}: {message}");
                     handle.update(move |state| {
                         if state.run_owns_badge(&badge_route_id, run_gen) {
+                            // An errored parent never releases its
+                            // waterfall children.
+                            state.drop_pending_children(&badge_route_id);
                             state
                                 .loader_states
                                 .insert(badge_route_id, LoaderState::Error(message));
@@ -1586,6 +1655,26 @@ impl RouterState {
             }
         }));
         self.suspense_loader_started();
+    }
+
+    /// Spawns the waterfall children deferred behind `parent_id`'s loader
+    /// run, in chain order (docs/feature-parity.md, gap-analysis row
+    /// "Parallel / waterfall loader control"). Called when the parent's run
+    /// resolves with data and still owns its badge — a superseded run
+    /// releases nothing, its replacement will.
+    fn release_pending_children(&mut self, parent_id: &str) {
+        if let Some(children) = self.pending_waterfall.remove(parent_id) {
+            for (route_id, params) in children {
+                self.spawn_loader_run(&route_id, &params);
+            }
+        }
+    }
+
+    /// Drops the waterfall children deferred behind `parent_id`: the
+    /// parent's run ended without data (error, redirect, not-found), so the
+    /// chain's waterfall stops here.
+    fn drop_pending_children(&mut self, parent_id: &str) {
+        self.pending_waterfall.remove(parent_id);
     }
 
     #[must_use]
@@ -1863,6 +1952,7 @@ mod tests {
             loader_stale_time: None,
             loader_gc_time: None,
             preload_stale_time: None,
+            loader_mode: crate::LoaderMode::Parallel,
             before_load: None,
             on_enter: None,
             on_leave: None,
