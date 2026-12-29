@@ -292,17 +292,15 @@ fn extract_route_type_name(
 }
 
 fn extract_cfg_feature(content: &str, res: &ScannerRegexes) -> Option<String> {
-    let mut last_cfg: Option<String> = None;
-    for line in content.lines() {
-        let line = line.trim();
-        if let Some(caps) = res.cfg.captures(line) {
-            last_cfg = Some(caps[1].to_string());
-        }
-        if res.define.is_match(line) {
-            return last_cfg;
-        }
-    }
-    None
+    // The attribute that wins is the last `#[cfg(feature = …)]` seen before
+    // the route's `define_route!`. Splitting on the literal keeps the scan
+    // bounded to the file head, so no fall-through arm exists.
+    let head = content.split(res.define.as_str()).next().unwrap_or(content);
+    head.lines().rev().find_map(|line| {
+        res.cfg
+            .captures(line.trim())
+            .map(|caps| caps[1].to_string())
+    })
 }
 
 fn file_stem_to_module_ident(stem: &str) -> String {
@@ -852,6 +850,138 @@ mod tests {
         let routes = scan_routes(&config).expect("ok");
         let ids: Vec<&str> = routes.iter().map(|r| r.route_id.as_str()).collect();
         assert_eq!(ids, vec!["__root__", "A", "Z", "C"]);
+    }
+    #[test]
+    fn test_optional_segment_name_shapes() {
+        assert_eq!(optional_segment_name("{-$lang}"), Some("lang"));
+        // Malformed stems stay literal segments (no panic, no capture).
+        assert_eq!(optional_segment_name("{-$}"), None, "empty name");
+        assert_eq!(optional_segment_name("{-$a$b}"), None, "dollar in name");
+        assert_eq!(optional_segment_name("{-$lang"), None, "no closing brace");
+        assert_eq!(optional_segment_name("{-}"), None, "no name part");
+    }
+
+    #[test]
+    fn test_file_stem_to_url_segment_shapes() {
+        assert_eq!(file_stem_to_url_segment("__root"), None);
+        assert_eq!(file_stem_to_url_segment("index"), None);
+        // Pathless layouts and route groups contribute no URL segment.
+        assert_eq!(file_stem_to_url_segment("_auth"), None);
+        assert_eq!(file_stem_to_url_segment("(marketing)"), None);
+        // Optional segments are emitted canonically.
+        assert_eq!(
+            file_stem_to_url_segment("{-$lang}"),
+            Some("{-$lang}".to_string())
+        );
+        assert_eq!(file_stem_to_url_segment("users"), Some("users".to_string()));
+        // A malformed optional stem stays literal.
+        assert_eq!(
+            file_stem_to_url_segment("{-$lang"),
+            Some("{-$lang".to_string())
+        );
+    }
+
+    #[test]
+    fn test_file_name_to_pattern_walks_parent_dirs() {
+        let pattern = file_name_to_pattern(Some("$id"), std::path::Path::new("users/$id.rs"));
+        assert_eq!(pattern, "/users/$id");
+        // Pathless and grouped parents stay out of the URL.
+        let pattern = file_name_to_pattern(
+            Some("profile"),
+            std::path::Path::new("_auth/(members)/profile.rs"),
+        );
+        assert_eq!(pattern, "/profile");
+    }
+
+    #[test]
+    fn test_infer_layout_arms() {
+        let config = NaviConfig::default();
+        // The root and `_`-prefixed files are layouts by name.
+        assert!(infer_layout(
+            "__root",
+            std::path::Path::new("__root.rs"),
+            "",
+            &config
+        ));
+        assert!(infer_layout(
+            "_auth",
+            std::path::Path::new("_auth.rs"),
+            "",
+            &config
+        ));
+        // An explicit `is_layout: true` is honoured.
+        assert!(infer_layout(
+            "dashboard",
+            std::path::Path::new("dashboard.rs"),
+            "define_route!(DashboardRoute, path: \"/dashboard\", is_layout: true);",
+            &config
+        ));
+    }
+
+    #[test]
+    fn test_extract_cfg_feature_takes_the_last_attr_before_define() {
+        let content = "#[cfg(feature = \"alpha\")]\n#[cfg(feature = \"beta\")]\ndefine_route!(GateRoute, path: \"/gate\");";
+        assert_eq!(
+            extract_cfg_feature(content, regexes()),
+            Some("beta".to_string())
+        );
+        // No attribute: none.
+        assert_eq!(extract_cfg_feature(DEFINE, regexes()), None);
+    }
+
+    #[test]
+    fn test_cfg_gated_not_found_route_emits_gated_registrations() {
+        let gated = "#[cfg(feature = \"beta\")]\ndefine_route!(NotFoundRoute, path: \"/*\");";
+        let (_d, config) = fixture(&[("$.rs", gated)]);
+        let tree = crate::generator::generate_route_tree(&config).expect("generate");
+        assert!(
+            tree.matches("#[cfg(feature = \"beta\")]").count() >= 2,
+            "both the plain register and the dedicated not-found registration are gated:\n{tree}"
+        );
+        assert!(
+            tree.contains("register_not_found_component"),
+            "the dedicated not-found scope registration is emitted"
+        );
+    }
+
+    #[test]
+    fn test_nested_route_dirs_scan_with_parents() {
+        let (_d, config) = fixture(&[("users/$id.rs", DEFINE), ("users.rs", DEFINE)]);
+        let routes = scan_routes(&config).expect("ok");
+        let nested = routes
+            .iter()
+            .find(|r| r.route_pattern == "/users/$id")
+            .expect("nested route scanned");
+        assert_eq!(nested.module_name, "users::param_id");
+    }
+
+    #[test]
+    fn test_non_utf8_route_files_are_skipped() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempdir::tempdir();
+        let routes_dir = dir.path().join("src/routes");
+        fs::create_dir_all(&routes_dir).expect("mkdir routes");
+        // A file whose stem is not valid UTF-8 cannot name a module; the
+        // scanner skips it instead of failing the build.
+        let odd = std::ffi::OsStr::from_bytes(b"\xFFbad.rs");
+        fs::write(routes_dir.join(odd), DEFINE).expect("write odd file");
+        fs::write(routes_dir.join("index.rs"), DEFINE).expect("write good file");
+        let config = NaviConfig {
+            routes_directory: routes_dir.to_string_lossy().into_owned(),
+            generated_route_tree: dir
+                .path()
+                .join("src/route_tree.gen.rs")
+                .to_string_lossy()
+                .into_owned(),
+            ..NaviConfig::default()
+        };
+        let routes = scan_routes(&config).expect("scan ok");
+        let ids: Vec<&str> = routes.iter().map(|r| r.route_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["__root__", "TestRoute"],
+            "only the UTF-8 route was scanned; the non-UTF-8 file is skipped"
+        );
     }
 }
 
