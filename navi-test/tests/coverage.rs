@@ -63,6 +63,7 @@ fn node(id: &str, pat: &str) -> RouteNode {
         loader_stale_time: None,
         loader_gc_time: None,
         preload_stale_time: None,
+        loader_mode: LoaderMode::Parallel,
         before_load: None,
         on_enter: None,
         on_leave: None,
