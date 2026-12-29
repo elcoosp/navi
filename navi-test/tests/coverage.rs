@@ -1299,6 +1299,350 @@ fn test_define_route_loader_deps_key_and_rerun() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// Loader outcomes through `define_route!` (plan docs/feature-parity.md §1.2:
+// "After the async task resolves, check the variant … `NotFound` → set
+// `RouterState::not_found_data` and navigate to the configured 404 route";
+// detailed plan Step 1.2.4: "Update `define_route!` macro to wrap loader
+// result" — an authored loader must be able to return
+// `LoaderOutcome::Redirect` / `LoaderOutcome::NotFound`, not only data, and
+// the runtime must intercept both through the normal spawn path).
+// ---------------------------------------------------------------------------
+
+navi_macros::define_route!(
+    OutcomeNotFoundRoute,
+    path: "/outcome/not-found",
+    data: String,
+    loader: |(): ()| async move {
+        LoaderOutcome::<String>::NotFound(
+            not_found()
+                .with_route_id("outcome_not_found")
+                .with_data(serde_json::json!({"gone": true})),
+        )
+    },
+);
+
+navi_macros::define_route!(
+    OutcomeRedirectRoute,
+    path: "/outcome/redirect",
+    data: String,
+    loader: |(): ()| async move { LoaderOutcome::<String>::Redirect(redirect("/outcome/landing")) },
+);
+
+navi_macros::define_route!(
+    OutcomeDataRoute,
+    path: "/outcome/data",
+    data: String,
+    loader: |(): ()| async move {
+        LoaderOutcome::<String>::Data("outcome-payload".to_string())
+    },
+);
+
+// Regression pin: `Result`-returning authored loaders keep their existing
+// semantics — `Ok` stores data, `Err` surfaces through the loader-error
+// boundary instead of a navigation outcome.
+navi_macros::define_route!(
+    OutcomeErrorRoute,
+    path: "/outcome/error",
+    data: String,
+    loader: |(): ()| async move { Err::<String, _>("outcome-boom".to_string()) },
+);
+
+#[test]
+fn test_define_route_loader_outcome_not_found_navigates_and_records_data() {
+    let mut tree = RouteTree::new();
+    tree.add_route(OutcomeNotFoundRoute::build_node());
+    tree.add_route(node("not_found_page", NOT_FOUND_PATH));
+    let (queued, handle) = setup_with(tree);
+    OutcomeNotFoundRoute::register();
+
+    handle.update(|state| {
+        state.navigate(
+            Location::new("/outcome/not-found"),
+            &NavigateOptions::default(),
+        );
+    });
+    queued.run_until_parked();
+    // Plan §1.2: the NotFound outcome records the payload and lands on the
+    // configured 404 route.
+    assert_eq!(handle.read().current_location().pathname, NOT_FOUND_PATH);
+    assert_eq!(
+        handle.read().not_found_data,
+        Some(serde_json::json!({"gone": true})),
+        "define_route! loaders must be able to author a NotFound outcome"
+    );
+    assert_eq!(
+        handle
+            .read()
+            .loader_status_for_route("OutcomeNotFoundRoute"),
+        LoaderState::Ready,
+        "a NotFound outcome ends the run cleanly, not as an error"
+    );
+}
+
+#[test]
+fn test_define_route_loader_outcome_redirect_re_navigates() {
+    let mut tree = RouteTree::new();
+    tree.add_route(OutcomeRedirectRoute::build_node());
+    tree.add_route(node("outcome_landing", "/outcome/landing"));
+    let (queued, handle) = setup_with(tree);
+    OutcomeRedirectRoute::register();
+
+    handle.update(|state| {
+        state.navigate(
+            Location::new("/outcome/redirect"),
+            &NavigateOptions::default(),
+        );
+    });
+    queued.run_until_parked();
+    // Plan §1.2: the Redirect outcome re-navigates to the redirect target.
+    assert_eq!(
+        handle.read().current_location().pathname,
+        "/outcome/landing",
+        "define_route! loaders must be able to author a Redirect outcome"
+    );
+}
+
+#[test]
+fn test_define_route_loader_outcome_data_stores_payload() {
+    let mut tree = RouteTree::new();
+    tree.add_route(OutcomeDataRoute::build_node());
+    let (queued, handle) = setup_with(tree);
+    OutcomeDataRoute::register();
+
+    handle.update(|state| {
+        state.navigate(Location::new("/outcome/data"), &NavigateOptions::default());
+    });
+    queued.run_until_parked();
+    // The Data outcome keeps the typed accessor working exactly like a
+    // `Result` loader's `Ok` arm.
+    let data = handle.read().get_loader_data::<OutcomeDataRoute>();
+    assert_eq!(
+        data.as_deref(),
+        Some("outcome-payload"),
+        "define_route! loaders may author a plain Data outcome"
+    );
+}
+
+#[test]
+fn test_define_route_result_loader_error_still_surfaces_as_error() {
+    let mut tree = RouteTree::new();
+    tree.add_route(OutcomeErrorRoute::build_node());
+    let (queued, handle) = setup_with(tree);
+    OutcomeErrorRoute::register();
+
+    handle.update(|state| {
+        state.navigate(Location::new("/outcome/error"), &NavigateOptions::default());
+    });
+    queued.run_until_parked();
+    let state = handle.read();
+    let error = state.current_loader_error();
+    assert_eq!(
+        error.map(|e| (e.route_id, e.message)),
+        Some(("OutcomeErrorRoute", "outcome-boom")),
+        "Result-returning loaders keep surfacing errors through the boundary"
+    );
+    assert_ne!(
+        handle.read().current_location().pathname,
+        NOT_FOUND_PATH,
+        "a plain Err is an error status, not a NotFound outcome"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Route context through `define_route!` (plan docs/feature-parity.md §1.8:
+// "`RouteContextArgs` contains parent context, params, and loader data. The
+// result is stored alongside loader data in the rs-query cache. Expose via a
+// new macro `use_route_context!(RouteType)`"; detailed plan Step 3.2.2:
+// "Compute and store context after loader" — the runtime must invoke
+// `context_fn` and cache the result, so `use_route_context!` observes the
+// injected context for authored routes without a manual
+// `set_route_context`).
+// ---------------------------------------------------------------------------
+
+navi_macros::define_route!(
+    ContextParentRoute,
+    path: "/ctx/parent",
+    context: |args: RouteContextArgs| serde_json::json!({
+        "level": "parent",
+        "params_len": args.params.len(),
+    }),
+);
+
+navi_macros::define_route!(
+    ContextChildRoute,
+    path: "/ctx/parent/child",
+    context: |args: RouteContextArgs| serde_json::json!({
+        "saw_parent": args
+            .parent_context
+            .as_ref()
+            .is_some_and(|p| p["level"] == "parent"),
+        "loader_data_present": args.loader_data.is_some(),
+    }),
+);
+
+navi_macros::define_route!(
+    ContextLoaderRoute,
+    path: "/ctx/loader",
+    data: String,
+    loader: |(): ()| async move { Ok::<_, String>("ctx-payload".to_string()) },
+    context: |args: RouteContextArgs| serde_json::json!({
+        "data_present": args.loader_data.is_some(),
+    }),
+);
+
+navi_macros::define_route!(
+    ContextGuardedRoute,
+    path: "/ctx/guarded",
+    before_load: |_ctx: BeforeLoadContext| async move { BeforeLoadResult::Ok },
+    context: |_args: RouteContextArgs| serde_json::json!({ "via": "before_load" }),
+);
+
+fn context_route_tree() -> RouteTree {
+    let mut tree = RouteTree::new();
+    tree.add_route(node("home", "/"));
+    tree.add_route(ContextParentRoute::build_node());
+    let mut child = ContextChildRoute::build_node();
+    child.parent = Some("ContextParentRoute".into());
+    tree.add_route(child);
+    tree.add_route(ContextLoaderRoute::build_node());
+    tree.add_route(ContextGuardedRoute::build_node());
+    tree
+}
+
+#[test]
+fn test_route_context_computed_for_loaderless_chain_with_parent_chaining() {
+    let (_queued, handle) = setup_with(context_route_tree());
+    ContextParentRoute::register();
+    ContextChildRoute::register();
+
+    handle.update(|state| {
+        state.navigate(
+            Location::new("/ctx/parent/child"),
+            &NavigateOptions::default(),
+        );
+    });
+    // Plan §1.8: the computed context is stored so `use_route_context!`
+    // (→ `get_route_context`) observes it for authored routes.
+    assert_eq!(
+        handle.read().get_route_context::<ContextParentRoute>(),
+        Some(serde_json::json!({"level": "parent", "params_len": 0})),
+        "the loader-less parent's context_fn must run at commit"
+    );
+    let child = handle.read().get_route_context::<ContextChildRoute>();
+    assert_eq!(
+        child.as_ref().and_then(|c| c.get("saw_parent")),
+        Some(&serde_json::json!(true)),
+        "child context must receive the nearest ancestor's cached context"
+    );
+    assert_eq!(
+        child.as_ref().and_then(|c| c.get("loader_data_present")),
+        Some(&serde_json::json!(false)),
+        "loader-less routes compute context without loader data"
+    );
+}
+
+#[test]
+fn test_route_context_computed_after_loader_lands_with_data() {
+    let (queued, handle) = setup_with(context_route_tree());
+    ContextLoaderRoute::register();
+
+    handle.update(|state| {
+        state.navigate(Location::new("/ctx/loader"), &NavigateOptions::default());
+    });
+    // Before the run lands, nothing injected yet.
+    assert!(
+        handle
+            .read()
+            .get_route_context::<ContextLoaderRoute>()
+            .is_none()
+    );
+    queued.run_until_parked();
+    // Plan detailed Step 3.2.2: context computes after the loader, with
+    // the fresh data in `RouteContextArgs::loader_data`.
+    assert_eq!(
+        handle.read().get_route_context::<ContextLoaderRoute>(),
+        Some(serde_json::json!({"data_present": true})),
+        "the loader-bearing route's context_fn must run when data lands"
+    );
+}
+
+#[test]
+fn test_route_context_computed_through_transact_commit() {
+    let (_queued, handle) = setup_with(context_route_tree());
+    ContextParentRoute::register();
+    ContextChildRoute::register();
+
+    handle.update(|state| {
+        state.transact(&[NavOp::Push(Location::new("/ctx/parent/child"))]);
+    });
+    assert!(
+        handle
+            .read()
+            .get_route_context::<ContextChildRoute>()
+            .is_some(),
+        "a transact commit must compute route context like a navigate commit"
+    );
+}
+
+#[test]
+fn test_route_context_recomputed_on_traversal() {
+    let (_queued, handle) = setup_with(context_route_tree());
+    ContextParentRoute::register();
+    ContextChildRoute::register();
+
+    handle.update(|state| {
+        state.navigate(Location::new("/"), &NavigateOptions::default());
+        state.navigate(
+            Location::new("/ctx/parent/child"),
+            &NavigateOptions::default(),
+        );
+    });
+    assert!(
+        handle
+            .read()
+            .get_route_context::<ContextChildRoute>()
+            .is_some()
+    );
+    // Leave the context chain, then traverse back: the committed context
+    // must be recomputed for the restored match, not left stale-cleared.
+    handle.update(|state| {
+        state.navigate(Location::new("/"), &NavigateOptions::default());
+    });
+    assert!(
+        handle
+            .read()
+            .get_route_context::<ContextChildRoute>()
+            .is_none()
+    );
+    handle.update(|state| {
+        state.back();
+    });
+    assert!(
+        handle
+            .read()
+            .get_route_context::<ContextChildRoute>()
+            .is_some(),
+        "traversal into a context route recomputes its context"
+    );
+}
+
+#[test]
+fn test_route_context_computed_through_before_load_path() {
+    let (queued, handle) = setup_with(context_route_tree());
+    ContextGuardedRoute::register();
+
+    handle.update(|state| {
+        state.navigate(Location::new("/ctx/guarded"), &NavigateOptions::default());
+    });
+    queued.run_until_parked();
+    assert_eq!(
+        handle.read().get_route_context::<ContextGuardedRoute>(),
+        Some(serde_json::json!({"via": "before_load"})),
+        "the async before_load commit path must compute route context too"
+    );
+}
+
 #[test]
 fn test_provider_without_snapshot_warns_and_builds() {
     let queued = Rc::new(QueuedHost::default());
