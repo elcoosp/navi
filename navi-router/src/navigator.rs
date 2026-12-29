@@ -163,6 +163,26 @@ impl Navigator {
     pub fn invalidate(&self) -> usize {
         self.handle.update(RouterState::invalidate)
     }
+
+    /// Cancels an armed hover-intent preload (docs/feature-parity.md §3.2:
+    /// "on mouse leave, drop the task to cancel"). The surface for hosts
+    /// that observe a real pointer-leave event — quoin adapters do not emit
+    /// one yet, so the `Link` relies on the next hover's arm and committed
+    /// navigations to supersede stale intents. Returns `true` when an armed
+    /// intent for this href was dropped.
+    pub fn cancel_intent_preload(&self, href: impl Into<String>) -> bool {
+        let href = href.into();
+        self.handle
+            .update(|state| state.cancel_intent_preload(&href))
+    }
+
+    /// Cancels every armed hover-intent preload
+    /// (docs/feature-parity.md §3.2) and reports how many hrefs were
+    /// released. The bulk form of [`Navigator::cancel_intent_preload`].
+    pub fn cancel_armed_intent_preloads(&self) -> usize {
+        self.handle
+            .update(RouterState::cancel_armed_intent_preloads)
+    }
     fn to_location(&self, path: impl Into<String>) -> Location {
         let path = path.into();
         let resolved = if path.starts_with('/') {
