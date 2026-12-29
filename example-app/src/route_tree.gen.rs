@@ -8,6 +8,7 @@
 #[path = "routes/_auth/profile.rs"] pub mod _auth_profile;
 #[path = "routes/about.rs"] pub mod about;
 #[path = "routes/admin/dashboard.rs"] pub mod admin_dashboard;
+#[path = "routes/admin/index.rs"] pub mod admin_index;
 #[path = "routes/admin/mod.rs"] pub mod admin;
 #[path = "routes/awaited.rs"] pub mod awaited;
 #[path = "routes/blocking.rs"] pub mod blocking;
@@ -140,6 +141,12 @@ let mut tree = navi_router::RouteTree::new();
 
     {
         let mut node = admin_dashboard::AdminDashboardRoute::build_node();
+        node.parent = Some("AdminRoute".into());
+        tree.add_route(node);
+    }
+
+    {
+        let mut node = admin_index::AdminIndexRoute::build_node();
         node.parent = Some("AdminRoute".into());
         tree.add_route(node);
     }
@@ -285,6 +292,7 @@ marketing_pricing::MarketingPricingRoute::register();
 _auth::AuthLayoutRoute::register();
 _auth_profile::ProfileRoute::register();
 admin_dashboard::AdminDashboardRoute::register();
+admin_index::AdminIndexRoute::register();
 admin::AdminRoute::register();
 dashboard_splat::DashboardNotFoundRoute::register();
 dashboard_splat::DashboardNotFoundRoute::register_not_found_component("__not_found_dashboard");
