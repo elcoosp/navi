@@ -38,7 +38,6 @@ floem = { git = "https://github.com/lapce/floem", rev = "1351ffb162faeb8be983f13
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 log = "0.4"
-send_wrapper = "0.6"
 
 [features]
 default = []
