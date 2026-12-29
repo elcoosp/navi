@@ -112,6 +112,7 @@ component! {
                         button(label: "User 1", class: "bg-blue-600 text-white rounded-md px-2 py-1", on_click: |_| crate::navigate_to("/users/1"))
                         button(label: "User 42", class: "bg-blue-600 text-white rounded-md px-2 py-1", on_click: |_| crate::navigate_to("/users/42"))
                         button(label: "Slow", class: "bg-blue-600 text-white rounded-md px-2 py-1", on_click: |_| crate::navigate_to("/slow"))
+                        button(label: "Waterfall", class: "bg-blue-600 text-white rounded-md px-2 py-1", on_click: |_| crate::navigate_to("/wf/item"))
                         button(label: "Error boundary", class: "bg-blue-600 text-white rounded-md px-2 py-1", on_click: |_| crate::navigate_to("/error_demo"))
                         button(label: "Guarded", class: "bg-blue-600 text-white rounded-md px-2 py-1", on_click: |_| crate::navigate_to("/guarded"))
                         button(label: "404", class: "bg-blue-600 text-white rounded-md px-2 py-1", on_click: |_| crate::navigate_to("/definitely-missing"))
@@ -169,6 +170,21 @@ component! {
                             p() { { format!("Parsed query: {}", if info.query.is_empty() { "(none)".to_string() } else { info.query.clone() }) } }
                             input(value: draft, placeholder: "type a query, e.g. navi")
                             button(label: "Search", class: "bg-blue-600 text-white rounded-md px-2 py-1", on_click: |_| crate::navigate_search(draft_button.get()))
+                        }
+                    } else if [info.route_id == "WfRoute"] {
+                        div(class: "flex flex-col gap-2 p-3 bg-gray-800 rounded-md") {
+                            h3() { "Waterfall layout" }
+                            p() { "The /wf layout loader runs 400 ms; the /wf/item child opts into LoaderMode::Waterfall and starts only after it resolves." }
+                        }
+                    } else if [info.route_id == "WfItemRoute"] {
+                        div(class: "flex flex-col gap-2 p-3 bg-gray-800 rounded-md") {
+                            h3() { "Waterfall child (loader mode)" }
+                            if [info.wf_layout.is_none() || info.wf_item.is_none()] {
+                                p() { "Loading… the child's loader starts only after the layout loader resolved." }
+                            } else {
+                                p() { { format!("{}", info.wf_layout.clone().unwrap_or_default()) } }
+                                p() { { format!("{}", info.wf_item.clone().unwrap_or_default()) } }
+                            }
                         }
                     } else {
                         div(class: "flex flex-col gap-2 p-3 bg-gray-800 rounded-md") {
