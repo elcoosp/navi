@@ -360,6 +360,7 @@ mod tests {
             loader_stale_time: None,
             loader_gc_time: None,
             preload_stale_time: None,
+            loader_mode: navi_router_core::route_tree::LoaderMode::Parallel,
             before_load: None,
             on_enter: None,
             on_leave: None,
