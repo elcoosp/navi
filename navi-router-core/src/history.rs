@@ -33,6 +33,21 @@ impl History {
         }
     }
 
+    /// Installs an explicit backend (the injection seam mirroring
+    /// [`history_navigation::History::with_backend`]): hosts that own their
+    /// out-of-band move source — tests, embedded shells — provide their own
+    /// storage, and `poll_external_moves` re-syncs the listeners exactly
+    /// like the wasm `popstate` path.
+    #[must_use]
+    pub fn with_backend(
+        backend: Box<dyn history_navigation::HistoryBackend<Location> + Send + Sync>,
+    ) -> Self {
+        Self {
+            inner: BrowserHistory::with_backend(backend),
+            listeners: Vec::new(),
+        }
+    }
+
     pub fn push(&mut self, loc: Location) {
         // Notify first so the entry can be moved into the store unchanged.
         self.notify_listeners(&loc);
@@ -287,5 +302,91 @@ mod tests {
         history.push(Location::new("/a"));
         assert!(!history.poll_external_moves());
         assert_eq!(history.current_ref().pathname, "/a");
+    }
+
+    /// A backend that reports one out-of-band move on its first poll — the
+    /// headless stand-in for the wasm `popstate` re-sync.
+    struct ExternalMover {
+        pending: bool,
+        entry: Option<Location>,
+    }
+
+    impl ExternalMover {
+        fn new(entry: Location) -> Self {
+            Self {
+                pending: true,
+                entry: Some(entry),
+            }
+        }
+    }
+
+    impl history_navigation::HistoryBackend<Location> for ExternalMover {
+        fn push(&mut self, entry: Location) {
+            self.entry = Some(entry);
+        }
+        fn replace(&mut self, entry: Location) {
+            self.entry = Some(entry);
+        }
+        fn back(&mut self) -> bool {
+            false
+        }
+        fn forward(&mut self) -> bool {
+            false
+        }
+        fn go(&mut self, _delta: isize) {}
+        fn current(&self) -> &Location {
+            self.entry.as_ref().expect("seeded entry")
+        }
+        fn can_go_back(&self) -> bool {
+            false
+        }
+        fn can_go_forward(&self) -> bool {
+            false
+        }
+        fn len(&self) -> usize {
+            1
+        }
+        fn is_empty(&self) -> bool {
+            false
+        }
+        fn poll_external_moves(&mut self) -> bool {
+            let pending = self.pending;
+            self.pending = false;
+            pending
+        }
+    }
+
+    #[test]
+    fn test_poll_external_moves_notifies_listeners() {
+        let mut history =
+            History::with_backend(Box::new(ExternalMover::new(Location::new("/browser-back"))));
+        // The wrapper delegates every mutating call to the installed
+        // backend: push, replace, traversal and length.
+        history.push(Location::new("/pushed"));
+        assert_eq!(history.current_ref().pathname, "/pushed");
+        history.replace(Location::new("/replaced"));
+        assert_eq!(history.current().pathname, "/replaced");
+        assert_eq!(history.len(), 1);
+        assert!(!history.is_empty());
+        assert!(!history.can_go_back());
+        assert!(!history.can_go_forward());
+        history.go(3);
+        assert_eq!(history.current_ref().pathname, "/replaced");
+        // The out-of-band backend never traverses: back/forward report no
+        // move and the current entry stays.
+        assert!(!history.back());
+        assert!(!history.forward());
+        assert_eq!(history.current_ref().pathname, "/replaced");
+        let notified = Arc::new(AtomicUsize::new(0));
+        let notified_clone = Arc::clone(&notified);
+        history.listen(move |_entry: &Location| {
+            notified_clone.fetch_add(1, Ordering::SeqCst);
+        });
+        // First poll: the backend moved out-of-band, so the listener fires.
+        assert!(history.poll_external_moves());
+        assert_eq!(notified.load(Ordering::SeqCst), 1, "listener notified");
+        // Second poll: nothing queued, no notification.
+        assert!(!history.poll_external_moves());
+        assert_eq!(notified.load(Ordering::SeqCst), 1);
     }
 }
