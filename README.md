@@ -411,4 +411,7 @@ the `gpui` feature is selected.
 See [docs/BRAINSTORM.md](https://github.com/elcoosp/navi/blob/main/docs/BRAINSTORM.md) for the full improvement
 brainstorm (performance, DRY/KISS, features). The deep‑links re‑introduction
 follow‑up landed as the `nexum` feature (see `navi_router::deep_link`); the
-hard coverage gate remains a follow‑up.
+hard coverage gate landed as `just coverage-gate` + the CI `Enforce the line
+coverage gate` step (99% line floor over the headless‑observable crates —
+see [docs/BENCHMARKS.md](https://github.com/elcoosp/navi/blob/main/docs/BENCHMARKS.md)
+§ Coverage for the residual‑artifact inventory).
