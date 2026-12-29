@@ -175,6 +175,62 @@ impl<T: PartialEq> PartialEq for LoaderOutcome<T> {
     }
 }
 
+/// Authoring seam between a user-written loader and the runtime's
+/// [`LoaderOutcome`] interception (docs/feature-parity.md §1.2: "After the
+/// async task resolves, check the variant"; detailed plan Step 1.2.4:
+/// "Update `define_route!` macro to wrap loader result").
+///
+/// The `define_route!`-generated factory pipes the awaited user closure
+/// through [`IntoLoaderOutcome::into_loader_outcome`], so a loader may
+/// return either:
+///
+/// - `Result<Data, E>` — the historical shape; `Ok` becomes
+///   [`LoaderOutcome::Data`] and `Err` keeps surfacing as the query's
+///   error (loader-error boundary), and
+/// - [`LoaderOutcome`] over the loader's own data type — letting the
+///   loader author a [`LoaderOutcome::Redirect`] re-navigation or a
+///   [`LoaderOutcome::NotFound`] fallback with a payload.
+pub trait IntoLoaderOutcome {
+    /// Converts the awaited user value into the runtime outcome the
+    /// spawned run intercepts (`Err` = query error, not an outcome).
+    ///
+    /// # Errors
+    /// A `Result`-shaped loader value reports its `Err` as a
+    /// [`rs_query::QueryError`] (the loader-error boundary surface);
+    /// outcome-shaped values convert infallibly.
+    fn into_loader_outcome(self) -> Result<LoaderOutcome<AnyData>, rs_query::QueryError>;
+}
+
+impl<T, E> IntoLoaderOutcome for Result<T, E>
+where
+    T: std::any::Any + Send + Sync + 'static,
+    E: std::fmt::Display + Send + Sync + 'static,
+{
+    fn into_loader_outcome(self) -> Result<LoaderOutcome<AnyData>, rs_query::QueryError> {
+        match self {
+            Ok(data) => Ok(LoaderOutcome::Data(AnyData(
+                std::sync::Arc::new(data) as std::sync::Arc<dyn std::any::Any + Send + Sync>
+            ))),
+            Err(e) => Err(rs_query::QueryError::custom(e.to_string())),
+        }
+    }
+}
+
+impl<T> IntoLoaderOutcome for LoaderOutcome<T>
+where
+    T: std::any::Any + Send + Sync + 'static,
+{
+    fn into_loader_outcome(self) -> Result<LoaderOutcome<AnyData>, rs_query::QueryError> {
+        match self {
+            LoaderOutcome::Data(data) => Ok(LoaderOutcome::Data(AnyData(
+                std::sync::Arc::new(data) as std::sync::Arc<dyn std::any::Any + Send + Sync>,
+            ))),
+            LoaderOutcome::Redirect(redirect) => Ok(LoaderOutcome::Redirect(redirect)),
+            LoaderOutcome::NotFound(not_found) => Ok(LoaderOutcome::NotFound(not_found)),
+        }
+    }
+}
+
 /// Loader factory seam. Receives the matched params and the navigation's
 /// search value so the factory can derive the full cache key — the
 /// `loaderDeps` segment included — that [`RouterState::get_loader_data`]
@@ -688,6 +744,7 @@ impl RouterState {
             self.cancel_armed_intent_preloads();
             let to_loc = self.current_location();
             self.fire_lifecycle_hooks(&previous_ids, &from_loc, &to_loc);
+            self.compute_loaderless_contexts();
         }
         moved
     }
@@ -703,6 +760,7 @@ impl RouterState {
             self.cancel_armed_intent_preloads();
             let to_loc = self.current_location();
             self.fire_lifecycle_hooks(&previous_ids, &from_loc, &to_loc);
+            self.compute_loaderless_contexts();
         }
         moved
     }
@@ -717,6 +775,7 @@ impl RouterState {
         self.cancel_armed_intent_preloads();
         let to_loc = self.current_location();
         self.fire_lifecycle_hooks(&previous_ids, &from_loc, &to_loc);
+        self.compute_loaderless_contexts();
     }
 
     #[must_use]
@@ -901,6 +960,7 @@ impl RouterState {
                     state.cancel_armed_intent_preloads();
                     state.handle_navigation_effects(effects);
                     state.fire_lifecycle_hooks(&previous_ids, &from_loc, &to_loc);
+                    state.compute_loaderless_contexts();
                 });
             }));
             return;
@@ -917,6 +977,7 @@ impl RouterState {
         if let Some(from_loc) = &from {
             self.fire_lifecycle_hooks(&previous_ids, from_loc, &loc);
         }
+        self.compute_loaderless_contexts();
         self.dispatch(&RouterEvent::Resolved { from, to: loc });
     }
 
@@ -1065,6 +1126,7 @@ impl RouterState {
         if let (Some(from_loc), Some(to_loc)) = (from.as_ref(), &to) {
             self.fire_lifecycle_hooks(&previous_ids, from_loc, to_loc);
         }
+        self.compute_loaderless_contexts();
         if let Some(to) = to {
             self.dispatch(&RouterEvent::Resolved { from, to });
         }
@@ -1649,6 +1711,7 @@ impl RouterState {
             match result {
                 Ok(outcome) => match outcome {
                     LoaderOutcome::Data(data) => {
+                        let data_for_context = data.clone();
                         client.set_query_data(&key, data, query_options.clone());
                         handle.update(move |state| {
                             if state.run_owns_badge(&badge_route_id, run_gen) {
@@ -1660,6 +1723,11 @@ impl RouterState {
                                 // superseded run owns no badge and releases
                                 // nothing; its replacement will).
                                 state.release_pending_children(&badge_route_id);
+                                // Route context (docs/feature-parity.md
+                                // §1.8): computed after the loader lands,
+                                // with the fresh payload in
+                                // `RouteContextArgs::loader_data`.
+                                state.compute_loader_context(&badge_route_id, data_for_context);
                             }
                         });
                         handle.refresh();
@@ -1766,15 +1834,92 @@ impl RouterState {
 
     #[must_use]
     pub fn get_route_context<R: RouteDef>(&self) -> Option<serde_json::Value> {
-        let node = &self.current_match.as_ref()?.1;
-        if node.id != R::name() {
-            return None;
-        }
-        self.context_cache.get(&node.id).cloned()
+        // The route's own context, read wherever the route sits in the
+        // current match chain (docs/feature-parity.md §1.8): a child route
+        // may read its layout's context, and the leaf reads its own —
+        // `use_route_context!` resolves through this accessor.
+        let leaf_id = &self.current_match.as_ref()?.1.id;
+        self.route_tree
+            .ancestors(leaf_id)
+            .into_iter()
+            .find(|node| node.id == R::name())
+            .and_then(|node| self.context_cache.get(&node.id).cloned())
     }
 
     pub fn set_route_context<R: RouteDef>(&mut self, value: serde_json::Value) {
         self.context_cache.insert(R::name().to_string(), value);
+    }
+
+    /// The nearest ancestor of `route_id` (exclusive) with a cached
+    /// context, root→leaf. Feeds [`RouteContextArgs::parent_context`] so an
+    /// authored context closure can chain on its layout's context
+    /// (docs/feature-parity.md §1.8).
+    fn nearest_parent_context(&self, route_id: &str) -> Option<serde_json::Value> {
+        self.route_tree
+            .ancestors(route_id)
+            .iter()
+            .rev()
+            .skip(1) // `ancestors` includes the route itself
+            .find_map(|node| self.context_cache.get(&node.id).cloned())
+    }
+
+    /// Computes and caches the context of every loader-less route of the
+    /// current match, root→leaf so ancestors fill first
+    /// (docs/feature-parity.md §1.8). Loader-bearing routes compute when
+    /// their run lands data ([`RouterState::compute_loader_context`]), so
+    /// their closures observe the fresh payload; the two halves keep
+    /// `use_route_context!` correct on every commit path (direct
+    /// navigation, the async `before_load` commit, transactions and
+    /// history traversal).
+    fn compute_loaderless_contexts(&mut self) {
+        let Some((params, leaf)) = self.current_match.clone() else {
+            return;
+        };
+        for node in self.route_tree.ancestors(&leaf.id) {
+            let Some(context_fn) = node.context_fn.clone() else {
+                continue;
+            };
+            if node.has_loader {
+                continue;
+            }
+            let parent_context = self.nearest_parent_context(&node.id);
+            let value = context_fn(crate::route_tree::RouteContextArgs {
+                parent_context,
+                params: params.clone(),
+                loader_data: None,
+            });
+            self.context_cache.insert(node.id.clone(), value);
+        }
+    }
+
+    /// Computes and caches the context of the loader-bearing route whose
+    /// run just landed `data` (detailed plan Step 3.2.2: "Compute and store
+    /// context after loader"). A no-op when the route left the current
+    /// match: a late landing must not inject context for a route the user
+    /// already departed.
+    fn compute_loader_context(&mut self, route_id: &str, data: AnyData) {
+        let Some((params, leaf)) = self.current_match.clone() else {
+            return;
+        };
+        let Some(node) = self
+            .route_tree
+            .ancestors(&leaf.id)
+            .into_iter()
+            .find(|node| node.id == route_id)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(context_fn) = node.context_fn else {
+            return;
+        };
+        let parent_context = self.nearest_parent_context(route_id);
+        let value = context_fn(crate::route_tree::RouteContextArgs {
+            parent_context,
+            params,
+            loader_data: Some(data),
+        });
+        self.context_cache.insert(node.id.clone(), value);
     }
 
     #[must_use]
