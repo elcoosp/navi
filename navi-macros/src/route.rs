@@ -245,9 +245,15 @@ fn loader_factory_impl(name: &Ident, args: &RouteArgs) -> (bool, TokenStream2) {
                     let params = params_clone.clone();
                     let loader = loader.clone();
                     async move {
-                        let data = loader(params).await
-                            .map_err(|e| ::rs_query::QueryError::custom(e.to_string()))?;
-                        Ok(::navi_router::LoaderOutcome::Data(::navi_router::AnyData(std::sync::Arc::new(data) as std::sync::Arc<dyn std::any::Any + Send + Sync>)))
+                        // Loader-outcome authoring (docs/feature-parity.md
+                        // §1.2, detailed plan Step 1.2.4): the awaited user
+                        // value is piped through `IntoLoaderOutcome`, so a
+                        // loader may return `Result<Data, E>` (historical
+                        // shape) or `LoaderOutcome<Data>` (redirect /
+                        // not-found outcomes) interchangeably.
+                        ::navi_router::IntoLoaderOutcome::into_loader_outcome(
+                            loader(params).await,
+                        )
                     }
                 })
                 .stale_time(#stale_time_expr)
