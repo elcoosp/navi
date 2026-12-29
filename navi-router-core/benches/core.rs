@@ -6,7 +6,9 @@
 use std::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use navi_router_core::{Location, NavigateOptions, RouteNode, RoutePattern, RouteTree, RouterCore};
+use navi_router_core::{
+    LoaderMode, Location, NavigateOptions, RouteNode, RoutePattern, RouteTree, RouterCore,
+};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -24,6 +26,7 @@ fn bench_tree() -> RouteTree {
             loader_stale_time: None,
             loader_gc_time: None,
             preload_stale_time: None,
+            loader_mode: LoaderMode::Parallel,
             before_load: None,
             on_enter: None,
             on_leave: None,
@@ -174,6 +177,7 @@ fn bench_ancestors(c: &mut Criterion) {
             loader_stale_time: None,
             loader_gc_time: None,
             preload_stale_time: None,
+            loader_mode: LoaderMode::Parallel,
             before_load: None,
             on_enter: None,
             on_leave: None,
@@ -217,6 +221,7 @@ fn bench_resolve_search(c: &mut Criterion) {
                 loader_stale_time: None,
                 loader_gc_time: None,
                 preload_stale_time: None,
+                loader_mode: LoaderMode::Parallel,
                 before_load: None,
                 on_enter: None,
                 on_leave: None,
@@ -255,6 +260,59 @@ fn bench_resolve_search(c: &mut Criterion) {
     });
 }
 
+fn bench_plan_loader_starts(c: &mut Criterion) {
+    // Loader execution plan (Parallel / waterfall loader control row) at
+    // commit time: a depth-5 matched chain, loaders on every level, the
+    // leaf opted into Waterfall. The plan walks the chain once and walks
+    // the tree nodes only; it must stay trivially cheap next to matching.
+    let mut tree = RouteTree::new();
+    let mut parent: Option<String> = None;
+    for (i, seg) in ["l0", "l1", "l2", "l3", "leaf"].iter().enumerate() {
+        let pat = if *seg == "leaf" {
+            "/seg3/leaf"
+        } else {
+            &format!("/seg{i}")
+        };
+        let n = RouteNode {
+            id: (*seg).into(),
+            pattern: RoutePattern::parse(pat),
+            parent: parent.clone(),
+            is_layout: i < 4,
+            is_index: false,
+            has_loader: true,
+            loader_stale_time: None,
+            loader_gc_time: None,
+            preload_stale_time: None,
+            loader_mode: if *seg == "leaf" {
+                LoaderMode::Waterfall
+            } else {
+                LoaderMode::Parallel
+            },
+            before_load: None,
+            on_enter: None,
+            on_leave: None,
+            loader_deps: None,
+            context_fn: None,
+            meta: HashMap::new(),
+            default_search: None,
+            search_middlewares: Vec::new(),
+        };
+        parent = Some((*seg).to_string());
+        tree.add_route(n);
+    }
+    let chain: Vec<String> = tree
+        .ancestors("leaf")
+        .iter()
+        .map(|n| n.id.clone())
+        .collect();
+    let mut group = c.benchmark_group("plan_loader_starts");
+    group.throughput(Throughput::Elements(chain.len() as u64));
+    group.bench_function("depth5_leaf_waterfall", |b| {
+        b.iter(|| tree.plan_loader_starts(black_box(&chain)));
+    });
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_match,
@@ -262,6 +320,7 @@ criterion_group!(
     bench_location_new,
     bench_history,
     bench_ancestors,
-    bench_resolve_search
+    bench_resolve_search,
+    bench_plan_loader_starts
 );
 criterion_main!(benches);
