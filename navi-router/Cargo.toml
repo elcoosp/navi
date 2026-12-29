@@ -6,7 +6,7 @@ license = "MIT"
 repository = "https://github.com/elcoosp/navi"
 readme = "../README.md"
 name = "navi-router"
-keywords = ["gpui", "router", "navigation", "desktop", "ui"]
+keywords = ["router", "navigation", "desktop", "ui"]
 version.workspace = true
 edition = "2024"
 
