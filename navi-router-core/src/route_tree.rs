@@ -150,6 +150,39 @@ impl RoutePattern {
     }
 }
 
+/// How a route's loader run joins the matched chain's loader batch
+/// (docs/feature-parity.md, gap-analysis row "Parallel / waterfall loader
+/// control": "All loaders run independently; no explicit parallel
+/// grouping").
+///
+/// The core emits one `SpawnLoader` effect per chain loader (ancestors
+/// before the leaf); the adapter drives that batch. This mode decides,
+/// per route, when in that batch the route's run may start.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LoaderMode {
+    /// Start together with the rest of the chain's loader runs (the
+    /// pre-existing behavior, and the default).
+    #[default]
+    Parallel,
+    /// Wait for the nearest matched ancestor that also has a loader: the
+    /// run is deferred until that ancestor's run resolves with data. A
+    /// parent that errors, redirects or reports not-found never releases
+    /// its deferred children.
+    Waterfall,
+}
+
+/// One chain loader's planned start, as computed by
+/// [`RouteTree::plan_loader_starts`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlannedLoaderStart {
+    /// The route the plan entry is about.
+    pub route_id: String,
+    /// `Some(parent_id)` when the route opted into [`LoaderMode::Waterfall`]
+    /// and a matched ancestor also has a loader: the run may start only
+    /// after that parent's run resolves. `None` means start immediately.
+    pub waits_for: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct RouteNode {
     pub id: String,
@@ -161,6 +194,11 @@ pub struct RouteNode {
     pub loader_stale_time: Option<std::time::Duration>,
     pub loader_gc_time: Option<std::time::Duration>,
     pub preload_stale_time: Option<std::time::Duration>,
+    /// The route's loader execution mode (see [`LoaderMode`]). Scheduling
+    /// happens in the adapter at commit time via
+    /// [`RouteTree::plan_loader_starts`]; the core's effect batch is
+    /// unchanged.
+    pub loader_mode: LoaderMode,
     pub before_load: Option<BeforeLoadFn>,
     pub on_enter: Option<OnRouteEventFn>,
     pub on_leave: Option<OnRouteEventFn>,
@@ -187,6 +225,7 @@ impl std::fmt::Debug for RouteNode {
             .field("is_layout", &self.is_layout)
             .field("is_index", &self.is_index)
             .field("has_loader", &self.has_loader)
+            .field("loader_mode", &self.loader_mode)
             .field("has_before_load", &self.before_load.is_some())
             .finish_non_exhaustive()
     }
@@ -460,6 +499,44 @@ impl RouteTree {
         chain
     }
 
+    /// Plan when each matched-chain loader may start
+    /// (docs/feature-parity.md, gap-analysis row "Parallel / waterfall
+    /// loader control").
+    ///
+    /// `chain` is the matched ancestor chain in root-to-leaf order (as
+    /// [`Self::ancestors`] and the core's `SpawnLoader` effect batch both
+    /// produce). Routes without a loader are scheduling no-ops and are
+    /// skipped. A `Parallel` route (the default) and a `Waterfall` route
+    /// with no loader-bearing ancestor start immediately; a `Waterfall`
+    /// route waits for the nearest ancestor before it that has a loader —
+    /// not necessarily its immediate parent.
+    ///
+    /// Pure function over the tree: the adapter (`RouterState`) consumes the
+    /// plan at commit time to decide which runs to spawn now and which to
+    /// defer behind their parent's resolution.
+    #[must_use]
+    pub fn plan_loader_starts(&self, chain: &[String]) -> Vec<PlannedLoaderStart> {
+        let mut last_loader: Option<String> = None;
+        chain
+            .iter()
+            .filter_map(|id| {
+                let node = self.nodes.get(id)?;
+                if !node.has_loader {
+                    return None;
+                }
+                let waits_for = match node.loader_mode {
+                    LoaderMode::Parallel => None,
+                    LoaderMode::Waterfall => last_loader.clone(),
+                };
+                last_loader = Some(id.clone());
+                Some(PlannedLoaderStart {
+                    route_id: id.clone(),
+                    waits_for,
+                })
+            })
+            .collect()
+    }
+
     pub fn add_route(&mut self, node: RouteNode) {
         let id = node.id.clone();
         if let Some(p) = &node.parent {
@@ -672,6 +749,7 @@ mod tests {
             loader_stale_time: None,
             loader_gc_time: None,
             preload_stale_time: None,
+            loader_mode: LoaderMode::Parallel,
             before_load: None,
             on_enter: None,
             on_leave: None,
@@ -1258,5 +1336,112 @@ mod tests {
         assert_eq!(r.id, "r");
         assert_eq!(params.get("id"), Some(&"9".to_string()));
         assert_eq!(params.get("lang"), Some(&"en".to_string()));
+    }
+
+    // -------------------------------------------------------------------
+    // Loader execution plan — docs/feature-parity.md, Gap Analysis row
+    // "Parallel / waterfall loader control": "All loaders run
+    // independently; no explicit parallel grouping". `plan_loader_starts`
+    // is the pure scheduling decision the adapter consumes at commit time:
+    // every chain loader starts immediately (Parallel, the default)
+    // unless the route opted into Waterfall, in which case it waits for
+    // the nearest matched ancestor that also has a loader.
+    // -------------------------------------------------------------------
+
+    fn loader_node(id: &str, pat: &str, parent: Option<&str>) -> RouteNode {
+        let mut n = make_node(id, pat);
+        n.has_loader = true;
+        n.parent = parent.map(str::to_string);
+        n
+    }
+
+    fn chain(tree: &RouteTree, leaf: &str) -> Vec<String> {
+        tree.ancestors(leaf).iter().map(|n| n.id.clone()).collect()
+    }
+
+    #[test]
+    fn test_plan_loader_starts_parallel_by_default() {
+        // The pre-row behavior is the default: layout and leaf loaders all
+        // start at once (the core's SpawnLoader batch, driven concurrently).
+        let mut t = RouteTree::new();
+        t.add_route(loader_node("shop", "/shop", None));
+        t.add_route(loader_node("item", "/shop/item", Some("shop")));
+        let plan = t.plan_loader_starts(&chain(&t, "item"));
+        assert_eq!(plan.len(), 2, "both chain loaders are planned");
+        assert!(plan.iter().all(|p| p.waits_for.is_none()));
+    }
+
+    #[test]
+    fn test_plan_loader_starts_waterfall_child_waits_for_parent() {
+        // The row's noun: an explicit per-route waterfall opt-in. The child
+        // starts only after the parent loader run resolves.
+        let mut t = RouteTree::new();
+        t.add_route(loader_node("shop", "/shop", None));
+        let mut item = loader_node("item", "/shop/item", Some("shop"));
+        item.loader_mode = LoaderMode::Waterfall;
+        t.add_route(item);
+        let plan = t.plan_loader_starts(&chain(&t, "item"));
+        assert_eq!(plan.len(), 2);
+        let item_plan = plan.iter().find(|p| p.route_id == "item").expect("item");
+        assert_eq!(
+            item_plan.waits_for.as_deref(),
+            Some("shop"),
+            "waterfall child waits for the parent loader"
+        );
+        let shop_plan = plan.iter().find(|p| p.route_id == "shop").expect("shop");
+        assert!(shop_plan.waits_for.is_none(), "the chain root starts first");
+    }
+
+    #[test]
+    fn test_plan_loader_starts_waterfall_skips_loaderless_ancestors() {
+        // The barrier is the nearest ancestor *with a loader*, not simply
+        // the immediate parent.
+        let mut t = RouteTree::new();
+        t.add_route(loader_node("root", "/", None));
+        let mut mid = make_node("mid", "/section");
+        mid.parent = Some("root".into());
+        t.add_route(mid);
+        let mut leaf = loader_node("leaf", "/section/page", Some("mid"));
+        leaf.loader_mode = LoaderMode::Waterfall;
+        t.add_route(leaf);
+        let plan = t.plan_loader_starts(&chain(&t, "leaf"));
+        let leaf_plan = plan.iter().find(|p| p.route_id == "leaf").expect("leaf");
+        assert_eq!(leaf_plan.waits_for.as_deref(), Some("root"));
+    }
+
+    #[test]
+    fn test_plan_loader_starts_waterfall_without_loader_ancestor_starts_immediately() {
+        // A waterfall route with no loader-bearing ancestor has no barrier:
+        // it starts immediately like a Parallel route.
+        let mut t = RouteTree::new();
+        let mut lone = loader_node("lone", "/lone", None);
+        lone.loader_mode = LoaderMode::Waterfall;
+        t.add_route(lone);
+        let plan = t.plan_loader_starts(&chain(&t, "lone"));
+        assert_eq!(plan.len(), 1);
+        assert!(plan[0].waits_for.is_none());
+    }
+
+    #[test]
+    fn test_plan_loader_starts_skips_loaderless_routes() {
+        // Only routes with loaders appear in the plan; loaderless chain
+        // members are scheduling no-ops.
+        let mut t = RouteTree::new();
+        t.add_route(loader_node("shop", "/shop", None));
+        let mut mid = make_node("mid", "/shop/mid");
+        mid.parent = Some("shop".into());
+        t.add_route(mid);
+        t.add_route(loader_node("leaf", "/shop/mid/page", Some("mid")));
+        let plan = t.plan_loader_starts(&chain(&t, "leaf"));
+        assert_eq!(
+            plan.iter().map(|p| p.route_id.as_str()).collect::<Vec<_>>(),
+            vec!["shop", "leaf"]
+        );
+    }
+
+    #[test]
+    fn test_plan_loader_starts_empty_chain() {
+        let t = RouteTree::new();
+        assert_eq!(t.plan_loader_starts(&[]), Vec::new());
     }
 }
