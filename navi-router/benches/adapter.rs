@@ -200,6 +200,42 @@ fn bench_loader_cancel_and_error(c: &mut Criterion) {
     });
 }
 
+fn bench_intent_preload_registry(c: &mut Criterion) {
+    // Hover-intent lifecycle (docs/feature-parity.md §3.2): the arm →
+    // commit pair the `Link` runs once the intent delay elapses with the
+    // pointer still over the link, and the cancel/supersede paths that
+    // drop it. The parked bench host never runs fetches, so the measured
+    // loop is the registry work plus the spawn-park alone.
+    let handle = setup();
+    let target = Location::new("/about");
+    c.bench_function("state/intent_arm_commit", |b| {
+        b.iter(|| {
+            handle.update(|state| {
+                let generation = state.arm_intent_preload(black_box("/about"));
+                state.commit_intent_preload(black_box("/about"), generation, &target);
+            });
+        });
+    });
+    c.bench_function("state/intent_arm_cancel", |b| {
+        b.iter(|| {
+            handle.update(|state| {
+                state.arm_intent_preload(black_box("/about"));
+                state.cancel_intent_preload(black_box("/about"));
+            });
+        });
+    });
+    c.bench_function("state/intent_arm_supersede", |b| {
+        // The pointer moves to another link: the new arm supersedes the
+        // departed href's armed intent (the mouse-leave signal).
+        b.iter(|| {
+            handle.update(|state| {
+                state.arm_intent_preload(black_box("/users/a"));
+                state.arm_intent_preload(black_box("/about"));
+            });
+        });
+    });
+}
+
 criterion_group!(
     benches,
     bench_read_state,
@@ -207,6 +243,7 @@ criterion_group!(
     bench_path_is_active,
     bench_navigation,
     bench_loader_status,
-    bench_loader_cancel_and_error
+    bench_loader_cancel_and_error,
+    bench_intent_preload_registry
 );
 criterion_main!(benches);
