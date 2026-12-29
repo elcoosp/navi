@@ -104,6 +104,10 @@ pub struct RouteInfo {
     pub user: Option<String>,
     /// Resolved `/slow` loader data, when ready.
     pub slow: Option<String>,
+    /// Resolved `/wf` waterfall layout loader data, when ready.
+    pub wf_layout: Option<String>,
+    /// Resolved `/wf/item` waterfall child loader data, when ready.
+    pub wf_item: Option<String>,
 }
 
 fn query_string(search: &serde_json::Value) -> String {
@@ -151,6 +155,8 @@ pub fn read_route_info() -> RouteInfo {
             loader: "Idle",
             user: None,
             slow: None,
+            wf_layout: None,
+            wf_item: None,
         };
     };
     let state = handle.read();
@@ -168,6 +174,17 @@ pub fn read_route_info() -> RouteInfo {
     let slow = state
         .get_loader_data::<route_tree::slow::SlowRoute>()
         .map(|data| format!("Resolved after {} ms", data.elapsed_ms));
+    let wf_layout = state
+        .get_loader_data::<route_tree::wf::WfRoute>()
+        .map(|data| format!("Layout resolved at {} ms", data.resolved_at_ms));
+    let wf_item = state
+        .get_loader_data::<route_tree::wf_item::WfItemRoute>()
+        .map(|data| {
+            format!(
+                "Child started at {} ms (after the layout resolved), landed at {} ms",
+                data.started_at_ms, data.resolved_at_ms
+            )
+        });
 
     RouteInfo {
         route_id,
@@ -182,6 +199,8 @@ pub fn read_route_info() -> RouteInfo {
         },
         user,
         slow,
+        wf_layout,
+        wf_item,
     }
 }
 
