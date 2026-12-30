@@ -80,21 +80,10 @@ fn main() {
             cx.init_colors();
             gpui_kit::init(cx);
 
-            // Validate route tree for cycles
-            let tree = build_route_tree();
-            for node in tree.all_nodes() {
-                let ancestors = tree.ancestors(&node.id);
-                if ancestors.len() > 50 {
-                    eprintln!(
-                        "Warning: Deep ancestor chain for {} (len {}): {:?}",
-                        node.id,
-                        ancestors.len(),
-                        ancestors.iter().map(|n| n.id.clone()).collect::<Vec<_>>()
-                    );
-                }
-            }
-            eprintln!("Route tree validation complete.");
-
+            // `build_route_tree` structurally validates the tree it
+            // returns (unknown parents, parent cycles, same-kind duplicate
+            // patterns) and fails fast with an actionable message, so the
+            // old ad-hoc ancestor-depth warning loop is unnecessary here.
             let tree = build_route_tree();
 
             gpui_kit::open_window(
@@ -381,5 +370,27 @@ mod scroll_restoration_e2e {
             .get(&key)
             .expect("entry survives the round trip");
         assert_eq!(still_saved, saved);
+    }
+
+    /// The real generated module structurally validates the tree it builds:
+    /// the fallible builder returns the tree for this project's routes, and
+    /// the fail-fast `build_route_tree` used by `main` therefore boots. A
+    /// broken tree (unknown parent, cycle, same-kind duplicate) would panic
+    /// here at first boot instead of silently mis-parenting routes.
+    #[test]
+    fn generated_tree_passes_structural_validation() {
+        let tree = route_tree::try_build_route_tree()
+            .expect("the generated route tree is structurally valid");
+        assert!(
+            tree.validate().is_ok(),
+            "the returned tree passes RouteTree::validate"
+        );
+        // The fallible and fail-fast builders return the same route set.
+        let fast = route_tree::build_route_tree();
+        assert_eq!(
+            tree.all_nodes().count(),
+            fast.all_nodes().count(),
+            "both builders assemble every discovered route"
+        );
     }
 }
