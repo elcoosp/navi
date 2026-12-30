@@ -2,8 +2,8 @@
 //! (feature = `nexum`).
 //!
 //! Re-introduction of the integration dropped during the quoin migration
-//! (see `docs/nexum-plan.md` on the merged `feat/para-load` branch and the
-//! README's "remaining follow-ups"): the router consumes
+//! (see `docs/nexum-plan.md` on the historical `feat/para-load` branch and
+//! the README's "Deep links" feature bullet): the router consumes
 //! [`nexum_core`]'s framework-free primitives and turns incoming
 //! `myapp://…` URLs into navigations.
 //!
@@ -33,12 +33,18 @@ use std::cell::RefCell;
 use std::time::Duration;
 
 use chrono::{DateTime, Local};
-use nexum_core::{Config, DeepLinkEvent, DeepLinkHandle, DeepLinkHub, Source};
+use nexum_core::{DeepLinkEvent, DeepLinkHandle, DeepLinkHub};
 use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
 use crate::Location;
+
+// Host-facing re-exports: hosts construct an [`install`] `Config` and the
+// devtools viewer labels `DeepLinkRecord::source` without a direct
+// `nexum-core` dependency (nexum-plan.md Task 3/5 referenced
+// `deep_link::Config`).
+pub use nexum_core::{Config, Source};
 
 /// Default upper bound on remembered deep-link attempts (devtools viewer
 /// data source; same bounded-log pattern as the router event log).
