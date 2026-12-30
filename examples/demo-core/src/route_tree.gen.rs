@@ -16,7 +16,30 @@
 #[path = "routes/wf/mod.rs"] pub mod wf;
 
 /// Build the route tree with all discovered routes.
+///
+/// The tree is structurally validated before it is returned
+/// (`docs/BRAINSTORM.md` §6.1): a broken tree — an unknown parent, a parent
+/// cycle, or two same-kind routes on one pattern, e.g. from a cfg-gated
+/// layout with ungated children — fails fast at boot with an actionable
+/// message instead of silently mis-parenting routes. Hosts that prefer to
+/// handle the error themselves call [`try_build_route_tree`].
+///
+/// # Panics
+/// Panics when [`try_build_route_tree`] returns a structural error.
 pub fn build_route_tree() -> navi_router::RouteTree {
+try_build_route_tree().unwrap_or_else(|error| {
+panic!("the generated route tree is structurally invalid: {error}")
+})
+}
+
+/// Fallible variant of [`build_route_tree`]: returns the typed structural
+/// error ([`navi_router::RouteTreeError`]) instead of panicking, so hosts
+/// and tests can report a broken route tree themselves.
+///
+/// # Errors
+/// Returns the [`navi_router::RouteTreeError`] raised by the tree's
+/// structural validation.
+pub fn try_build_route_tree() -> Result<navi_router::RouteTree, navi_router::RouteTreeError> {
 let mut tree = navi_router::RouteTree::new();
 
     {
@@ -97,7 +120,8 @@ let mut tree = navi_router::RouteTree::new();
         tree.add_route(node);
     }
 
-    tree
+    tree.validate()?;
+Ok(tree)
 }
 
 /// Register all route components and loaders.
