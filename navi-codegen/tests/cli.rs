@@ -94,6 +94,14 @@ fn cli_generates_the_route_tree_from_navi_config_json() {
         "the generated tree exposes build_route_tree"
     );
     assert!(
+        content.contains("pub fn try_build_route_tree()"),
+        "the generated tree exposes the fallible builder"
+    );
+    assert!(
+        content.contains("tree.validate()?;"),
+        "the generated builder structurally validates the tree"
+    );
+    assert!(
         content.contains("pub fn register_routes()"),
         "the generated tree exposes register_routes"
     );
