@@ -85,6 +85,11 @@ debug = true
 # with targeted `#[expect]` (which errors when stale), never blanket `allow`.
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
+# `RouterHandle` shares its state as `Arc` even though the state hosts
+# `Rc`-based UI seams: the router is bound to the window's UI thread and
+# cross-thread use is guarded by `SendWrapper` at the embedding layer, so
+# the handle is deliberately non-`Send`/`Sync` (navi-router `RouterState`).
+arc_with_non_send_sync = "allow"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
