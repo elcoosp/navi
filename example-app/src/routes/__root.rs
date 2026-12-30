@@ -25,6 +25,22 @@ impl RenderOnce for RootLayout {
 
         let navigator = Navigator::new();
 
+        // Deep-link showcase hint (nexum-plan.md Chunk 1 Task 3 Step 4):
+        // only rendered when the `nexum` feature is on. A runtime `cfg!`
+        // keeps the route file free of `#[cfg(feature = …)]` attributes,
+        // which the codegen scanner would attribute to the route itself.
+        let deep_link_hint = if cfg!(feature = "nexum") {
+            Some(
+                div()
+                    .text_sm()
+                    .text_color(rgb(0x00a6_adc8))
+                    .child("🔗 Try: open naviapp://settings")
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
+
         div()
             .size_full()
             .flex()
@@ -39,6 +55,7 @@ impl RenderOnce for RootLayout {
                     .p_4()
                     .bg(rgb(0x0031_3244))
                     .child(format!("🌐 {title}"))
+                    .children(deep_link_hint)
                     // Back/forward history controls (plan Phase 6 root
                     // updates), gated by the history stack.
                     .child(if can_back {
