@@ -27,7 +27,8 @@ This is the exact configuration from the repository's `example-app`:
 ## Behavior details
 
 - When `routes_directory` does not exist, the scan yields an empty route set rather than an error.
-- The generated module exposes `build_route_tree()` and `register_routes()`, which you call during host bootstrap.
+- The generated module exposes `build_route_tree()` (fail-fast) and `try_build_route_tree()` (returns the error), which you call during host bootstrap.
+- `build_route_tree()` structurally validates the tree it returns — an unknown parent, a parent cycle, or two same-kind routes on one pattern fails at boot with an actionable message; `try_build_route_tree()` returns that `RouteTreeError` instead of panicking.
 - The scanner derives layouts from folder structure automatically — a `users.rs` next to a `users/` directory becomes that directory's layout — and honors explicit `is_layout: true` declarations.
 - Route files can carry a `#[cfg(feature = "...")]` attribute; the scanner extracts the feature so generated code keeps the same gating.
 
