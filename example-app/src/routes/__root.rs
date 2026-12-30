@@ -1,11 +1,13 @@
 use gpui::{
-    App, InteractiveElement, IntoElement, ParentElement, RenderOnce, Styled, Window, div, rgb,
+    App, InteractiveElement, IntoElement, ParentElement, RenderOnce, StatefulInteractiveElement,
+    Styled, Window, div, rgb,
 };
+use gpui_kit::component::scroll::ScrollableElement as _;
 use navi_macros::define_route;
 use navi_router::Navigator;
-use navi_router::components::{Link, Outlet, PreloadType};
+use navi_router::components::{Link, Outlet, PreloadType, ScrollRestoration};
 use navi_router::RouterHandle;
-use quoin_ui_gpui::NodeElement;
+use quoin_ui_gpui::{NodeElement, shared_scroll_handle};
 
 #[derive(Clone, IntoElement)]
 struct RootLayout;
@@ -100,7 +102,40 @@ impl RenderOnce for RootLayout {
                         ),
                     ),
             )
-            .child(div().flex_1().p_4().child(NodeElement(Outlet::new().build())))
+            // Plan Phase 6 root-layout update: "Include ScrollRestoration
+            // with the main scroll handle". The main content area is the
+            // app's scroll container, tracked by one adapter handle shared
+            // with its restoration node (docs/feature-parity.md §3.4: save
+            // while mounted, restore on re-entry). The outlet renders
+            // inside an auto-height wrapper so tall pages overflow the
+            // container instead of being clipped by the outlet's SizeFull
+            // contract; the restoration node sits OUTSIDE the scroll area
+            // as a zero-size sibling, so it prepaints every frame at any
+            // scroll offset (inside the container it would scroll out of
+            // the clip and stop saving).
+            .child({
+                let main_scroll = shared_scroll_handle("navi-root-scroll");
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .vertical_scrollbar(&main_scroll)
+                    .child(
+                        div()
+                            .id("navi-root-content")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&main_scroll)
+                            .p_4()
+                            .child(NodeElement(
+                                quoin_ui::Node::div().child(Outlet::new().build()).build(),
+                            )),
+                    )
+                    .child(NodeElement(ScrollRestoration::node("navi-root-scroll")))
+            })
     }
 }
 
