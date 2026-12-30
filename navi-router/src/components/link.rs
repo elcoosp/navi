@@ -23,7 +23,7 @@ pub enum PreloadType {
     /// The delayed preload commits only while the hover intent stays armed
     /// (docs/feature-parity.md §3.2): hovering a different link, a
     /// committed navigation or an explicit
-    /// [`RouterState::cancel_intent_preload`] cancels it before it fires.
+    /// [`Navigator::cancel_intent_preload`] cancels it before it fires.
     Intent,
     /// Preload as soon as the link renders.
     #[default]
