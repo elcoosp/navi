@@ -313,6 +313,86 @@ fn bench_plan_loader_starts(c: &mut Criterion) {
     group.finish();
 }
 
+/// The NFR-PERF-001 scale tree (docs/v0.2.0.md §4, docs/v0.3.0.md
+/// TC-PERF-001): 10,000 routes with varying patterns — the acceptance
+/// benchmark for "Core matching speed within 10% of the recorded baseline".
+fn bench_tree_10k() -> RouteTree {
+    fn node(id: &str, pat: &str) -> RouteNode {
+        RouteNode {
+            id: id.into(),
+            pattern: RoutePattern::parse(pat),
+            parent: None,
+            is_layout: false,
+            is_index: false,
+            has_loader: false,
+            loader_stale_time: None,
+            loader_gc_time: None,
+            preload_stale_time: None,
+            loader_mode: LoaderMode::Parallel,
+            before_load: None,
+            on_enter: None,
+            on_leave: None,
+            loader_deps: None,
+            context_fn: None,
+            meta: HashMap::new(),
+            default_search: None,
+            search_middlewares: Vec::new(),
+        }
+    }
+
+    let mut tree = RouteTree::new();
+    // Exactly 10,000 routes: 2,000 static, 3,000 one-hop dynamic, 2,000
+    // deep dynamic, 2,000 optional-with-suffix and 1,000 splat-terminated.
+    for i in 0..2_000 {
+        tree.add_route(node(&format!("s{i}"), &format!("/static/seg{i}")));
+    }
+    for i in 0..3_000 {
+        tree.add_route(node(&format!("u{i}"), &format!("/users/u{i}/$id")));
+    }
+    for i in 0..2_000 {
+        tree.add_route(node(&format!("n{i}"), &format!("/nested/n{i}/a/b/$c/d")));
+    }
+    for i in 0..2_000 {
+        tree.add_route(node(
+            &format!("o{i}"),
+            &format!("/optional/o{i}/{{-$lang}}/docs"),
+        ));
+    }
+    for i in 0..1_000 {
+        tree.add_route(node(&format!("sp{i}"), &format!("/wild/w{i}/$")));
+    }
+    tree
+}
+
+/// 100 deterministic pseudo-random paths over the 10k tree (xorshift; the
+/// NFR requires the *same* 100 matches every run so baselines compare).
+fn bench_match_10k(c: &mut Criterion) {
+    let tree = bench_tree_10k();
+    let mut state = 0x2545_F491_4F6C_DD1Du64;
+    let mut paths = Vec::with_capacity(100);
+    for _ in 0..100 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        paths.push(match state % 4 {
+            0 => format!("/static/seg{}", state % 2_000),
+            1 => format!("/users/u{}/42", state % 3_000),
+            2 => format!("/optional/o{}/en/docs", state % 2_000),
+            _ => format!("/nested/n{}/a/b/xx/d", state % 2_000),
+        });
+    }
+    let mut group = c.benchmark_group("match_path_10k");
+    group.throughput(Throughput::Elements(paths.len() as u64));
+    group.bench_function("100_paths", |b| {
+        b.iter(|| {
+            for path in &paths {
+                black_box(tree.match_path(black_box(path)));
+            }
+        });
+    });
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_match,
@@ -321,6 +401,7 @@ criterion_group!(
     bench_history,
     bench_ancestors,
     bench_resolve_search,
-    bench_plan_loader_starts
+    bench_plan_loader_starts,
+    bench_match_10k
 );
 criterion_main!(benches);
