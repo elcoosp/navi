@@ -118,3 +118,37 @@ fn cli_falls_back_to_defaults_without_navi_config_json() {
     let content = fs::read_to_string(&generated).expect("the default output path was written");
     assert!(content.contains("pub fn build_route_tree()"));
 }
+
+#[test]
+fn cli_discovers_the_config_from_a_subdirectory() {
+    // docs/BRAINSTORM.md §6.6: config discovery walks up from the cwd, and
+    // the discovered config's relative paths resolve against the config's
+    // own directory — running from `nested/deeper` still generates the
+    // project root's tree.
+    let fixture = Fixture::new();
+    let routes = fixture.path.join("src/routes");
+    fs::create_dir_all(&routes).expect("mkdir routes");
+    fs::write(routes.join("index.rs"), INDEX_ROUTE).expect("write route");
+    fs::write(
+        fixture.path.join("navi.config.json"),
+        r#"{
+  "routes_directory": "./src/routes",
+  "generated_route_tree": "./src/route_tree.gen.rs"
+}
+"#,
+    )
+    .expect("write config");
+    let nested = fixture.path.join("nested/deeper");
+    fs::create_dir_all(&nested).expect("mkdir nested cwd");
+
+    run_codegen(&nested);
+
+    let generated = fixture.path.join("src/route_tree.gen.rs");
+    let content = fs::read_to_string(&generated)
+        .expect("the project root's route tree was written from a subdirectory cwd");
+    assert!(content.contains("pub fn build_route_tree()"));
+    assert!(
+        !nested.join("src/route_tree.gen.rs").exists(),
+        "the tree must not be written relative to the cwd"
+    );
+}
