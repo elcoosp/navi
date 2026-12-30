@@ -13,6 +13,8 @@ clippy:
         cargo clippy -p navi-router-core --features $f --all-targets -- -D warnings; \
         cargo clippy -p navi-router --features $f --all-targets -- -D warnings; \
     done
+    cargo clippy -p navi-router --features nexum --all-targets -- -D warnings
+    cargo clippy -p navi-devtools --features nexum --all-targets -- -D warnings
 
 fmt:
     cargo fmt --all -- --check
