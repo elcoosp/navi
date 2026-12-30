@@ -212,3 +212,174 @@ fn main() {
             cx.activate(true);
         });
 }
+
+// ----------------------------------------------------------------------------
+// End-to-end scroll restoration (plan Phase 6)
+// ----------------------------------------------------------------------------
+// Acceptance criteria pinned from docs/feature-parity.md:
+// * Phase 6 route table: `routes/scroll.rs | /scroll | real ScrollRestoration
+//   with ScrollHandle` — the demo must actually save and restore.
+// * Phase 6 root-layout update: "Include ScrollRestoration with the main
+//   scroll handle" — the mount lives in `routes/__root.rs`, bound to the
+//   adapter's shared handle for `navi-root-scroll`.
+// * §3.4: "On route leave: read scroll_handle.offset() and save … On route
+//   enter: if a saved position exists, call scroll_handle.set_offset(y)".
+//
+// The test drives the REAL seam: a real gpui test window renders the real
+// provider/Outlet tree, the quoin adapter materializes `Link`/`Outlet`/
+// `ScrollRestoration` nodes, a real wheel event scrolls the demo container
+// through the adapter's shared scroll handle, and the router's scroll store
+// carries the offset across a leave/enter navigation.
+#[cfg(test)]
+mod scroll_restoration_e2e {
+    use super::route_tree;
+    use gpui::{
+        Context, IntoElement, ParentElement, Render, ScrollDelta, ScrollEvent, Styled,
+        TestAppContext, VisualTestContext, Window, div, point, px, size,
+    };
+    use navi_core::WindowKey;
+    use navi_router::{
+        Location, Navigator, NotFoundMode, RouterHandle, RouterHost, RouterOptions, RouterProvider,
+        components::Outlet, state::ScrollPositions,
+    };
+    use quoin_ui_gpui::{NodeElement, shared_scroll_handle};
+    use std::rc::Rc;
+
+    /// The app view under test: the real provider + `Outlet` render path
+    /// (the `AppView` root minus the devtools panel, which these scenarios
+    /// do not exercise).
+    struct RouterOnlyView {
+        provider: RouterProvider,
+    }
+
+    impl Render for RouterOnlyView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let router_node = self
+                .provider
+                .clone()
+                .child(|| Outlet::new().build())
+                .build();
+            div().size_full().child(NodeElement(router_node))
+        }
+    }
+
+    /// Test host seam: `/scroll` runs no loaders, so spawned futures are
+    /// parked (a queued host with no drain) and refreshes are explicit
+    /// `window.draw` calls below.
+    fn parked_host() -> RouterHost {
+        RouterHost {
+            refresh: Rc::new(|| {}),
+            spawn: Rc::new(|_future| {}),
+        }
+    }
+
+    /// Installs the real router (thread-current) with the real generated
+    /// route tree and the real route-component registrations.
+    fn install(initial: &str) -> RouterHandle {
+        let provider = RouterProvider::install_with_options(
+            Location::new(initial),
+            WindowKey(1),
+            route_tree::build_route_tree(),
+            RouterOptions {
+                default_pending_ms: 500,
+                default_pending_min_ms: 200,
+                not_found_mode: NotFoundMode::Fuzzy,
+            },
+            parked_host(),
+        );
+        route_tree::register_routes();
+        provider.handle()
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+    }
+
+    #[gpui::test]
+    fn scroll_route_saves_and_restores_through_the_shared_handle(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let handle = install("/scroll");
+        let (_view, cx) = cx.add_window_view(|_window, _cx| {
+            let provider = RouterProvider::from_handle(&RouterHandle::current());
+            RouterOnlyView { provider }
+        });
+
+        // First frame on /scroll, then shrink the window so the tall demo
+        // content overflows the root layout's main scroll container.
+        draw(cx);
+        cx.run_until_parked();
+        cx.update(|window, _| window.resize(size(px(800.0), px(600.0))));
+        draw(cx);
+        cx.run_until_parked();
+
+        // A real wheel event over the demo content scrolls the MAIN
+        // container (the root layout owns the restoration for it).
+        cx.simulate_event(ScrollEvent {
+            position: point(px(60.0), px(550.0)),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-120.0))),
+            ..Default::default()
+        });
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+
+        // The container tracks the adapter's shared handle, so the wheel
+        // moved THAT handle (and only a moved handle is ever saved).
+        let shared = shared_scroll_handle("navi-root-scroll");
+        let scrolled = shared.offset().y.as_f32();
+        assert!(
+            scrolled < 0.0,
+            "the main scroll container must track the adapter's shared \
+             handle; shared offset after the wheel event: {scrolled}"
+        );
+
+        // The save path stored the offset under the /scroll location key.
+        let (key, saved) = {
+            let state = handle.read();
+            let location = state.current_location();
+            let key = ScrollPositions::key(&location.pathname, &location.search);
+            let saved = state
+                .scroll_positions
+                .get(&key)
+                .unwrap_or_else(|| panic!("no scroll entry recorded for key {key}"));
+            (key, saved)
+        };
+        assert_eq!(
+            scrolled, saved,
+            "saved offset must match the scrolled offset"
+        );
+
+        // Leave and come back. While away the container is reset to a
+        // fresh-mount state, so only the router's scroll store can bring
+        // the offset back.
+        let navigator = Navigator::new();
+        navigator.push("/");
+        draw(cx);
+        cx.run_until_parked();
+        shared.set_offset(point(px(0.0), px(0.0)));
+        draw(cx);
+        navigator.push("/scroll");
+        draw(cx);
+        cx.run_until_parked();
+        // The restore queues itself via `window.on_next_frame`; tests have
+        // no platform frame loop, so deliver it explicitly.
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+        });
+        draw(cx);
+
+        assert_eq!(
+            shared.offset().y.as_f32(),
+            saved,
+            "returning to /scroll must restore the saved offset"
+        );
+        let still_saved = handle
+            .read()
+            .scroll_positions
+            .get(&key)
+            .expect("entry survives the round trip");
+        assert_eq!(still_saved, saved);
+    }
+}
