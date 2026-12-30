@@ -3,6 +3,7 @@
 //! quoin adapter (the example app uses `quoin-ui-gpui`).
 
 pub mod devtools;
+pub mod json_tree;
 pub mod timeline;
 
 pub use devtools::{
