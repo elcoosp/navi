@@ -2516,7 +2516,7 @@ dependencies = [
 [[package]]
 name = "gpui-base"
 version = "1.2.0"
-source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#66a90c06cde7e21e109f92ed2ffacf0f82731592"
+source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#a2ae55bdf4be20dd4611672b824917586106d0a7"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -2551,6 +2551,8 @@ dependencies = [
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-segmentation",
+ "wasm-bindgen",
+ "web-sys",
  "web-time",
  "windows 0.62.2",
 ]
@@ -2558,7 +2560,7 @@ dependencies = [
 [[package]]
 name = "gpui-component"
 version = "1.2.0"
-source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#66a90c06cde7e21e109f92ed2ffacf0f82731592"
+source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#a2ae55bdf4be20dd4611672b824917586106d0a7"
 dependencies = [
  "anyhow",
  "core-text",
@@ -2605,7 +2607,7 @@ dependencies = [
 [[package]]
 name = "gpui-component-macros"
 version = "1.2.0"
-source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#66a90c06cde7e21e109f92ed2ffacf0f82731592"
+source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#a2ae55bdf4be20dd4611672b824917586106d0a7"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -2978,7 +2980,7 @@ dependencies = [
 [[package]]
 name = "gpui-kit"
 version = "1.2.0"
-source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#66a90c06cde7e21e109f92ed2ffacf0f82731592"
+source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#a2ae55bdf4be20dd4611672b824917586106d0a7"
 dependencies = [
  "gpui",
  "gpui-base",
@@ -2994,7 +2996,7 @@ dependencies = [
 [[package]]
 name = "gpui-kit-assets"
 version = "1.2.0"
-source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#66a90c06cde7e21e109f92ed2ffacf0f82731592"
+source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#a2ae55bdf4be20dd4611672b824917586106d0a7"
 dependencies = [
  "anyhow",
  "gpui",
@@ -4739,6 +4741,7 @@ name = "navi-devtools"
 version = "0.2.0"
 dependencies = [
  "chrono",
+ "criterion",
  "log",
  "navi-core",
  "navi-router",
