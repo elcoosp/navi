@@ -116,9 +116,31 @@ pub fn generate_route_tree(config: &NaviConfig) -> Result<String> {
 // Module declarations for discovered routes\n\
 {module_decls_str}\n\n\
 /// Build the route tree with all discovered routes.\n\
+///\n\
+/// The tree is structurally validated before it is returned
+/// (`docs/BRAINSTORM.md` §6.1): a broken tree — an unknown parent, a parent\n\
+/// cycle, or two same-kind routes on one pattern, e.g. from a cfg-gated\n\
+/// layout with ungated children — fails fast at boot with an actionable\n\
+/// message instead of silently mis-parenting routes. Hosts that prefer to\n\
+/// handle the error themselves call [`try_build_route_tree`].\n\
+///\n\
+/// # Panics\n\
+/// Panics when [`try_build_route_tree`] returns a structural error.\n\
 pub fn build_route_tree() -> navi_router::RouteTree {{\n\
+    try_build_route_tree().unwrap_or_else(|error| {{\n\
+        panic!(\"the generated route tree is structurally invalid: {{error}}\")\n\
+    }})\n}}\n\n\
+/// Fallible variant of [`build_route_tree`]: returns the typed structural\n\
+/// error ([`navi_router::RouteTreeError`]) instead of panicking, so hosts\n\
+/// and tests can report a broken route tree themselves.\n\
+///\n\
+/// # Errors\n\
+/// Returns the [`navi_router::RouteTreeError`] raised by the tree's\n\
+/// structural validation.\n\
+pub fn try_build_route_tree() -> Result<navi_router::RouteTree, navi_router::RouteTreeError> {{\n\
     let mut tree = navi_router::RouteTree::new();\n\
-{route_nodes}\n    tree\n}}\n\n\
+{route_nodes}\n    tree.validate()?;\n\
+    Ok(tree)\n}}\n\n\
 /// Register all route components and loaders.\n\
 pub fn register_routes() {{\n\
 {register_calls}}}\n"
@@ -260,6 +282,35 @@ mod tests {
         assert!(
             out.contains("pub mod _404;"),
             "numeric module must be prefixed: {out}"
+        );
+    }
+
+    /// docs/BRAINSTORM.md §6.1 at the real seam: the generated module
+    /// structurally validates the tree it builds. `try_build_route_tree`
+    /// returns the typed [`navi_router_core::RouteTreeError`] and
+    /// `build_route_tree` fails fast with the same message, so a broken
+    /// tree (unknown parent, cycle, same-kind duplicate — e.g. from a
+    /// cfg-gated layout with ungated children) surfaces at boot instead of
+    /// silently mis-parenting routes.
+    #[test]
+    fn test_generated_tree_validates_itself() {
+        let root = temp_root("validate");
+        fs::write(root.join("src/routes/first.rs"), DEFINE).expect("write");
+        let config = config_for(&root);
+        let out = generate_route_tree(&config).expect("ok");
+        assert!(
+            out.contains(
+                "pub fn try_build_route_tree() -> Result<navi_router::RouteTree, navi_router::RouteTreeError>"
+            ),
+            "the generated module must expose the fallible builder: {out}"
+        );
+        assert!(
+            out.contains("tree.validate()?;"),
+            "the fallible builder must structurally validate the tree: {out}"
+        );
+        assert!(
+            out.contains("try_build_route_tree().unwrap_or_else(|error|"),
+            "build_route_tree must delegate to the fallible builder: {out}"
         );
     }
 
