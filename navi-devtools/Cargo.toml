@@ -30,6 +30,21 @@ rustc-hash = "2.1"
 # Headless integration tests drive the real model/render seams with a
 # real `RouterState` (navi-core supplies the window key).
 navi-core = { path = "../navi-core" }
+# Deep-link viewer render-path bench (criterion, per-frame cost of the
+# State-tab section against a full bounded log).
+criterion = "0.8"
+
+[[bench]]
+name = "deep_link_viewer"
+harness = false
+required-features = ["nexum"]
+
+[features]
+# Deep-link viewer (nexum-plan.md Chunk 2): forwards to `navi-router`'s
+# `deep_link` module, whose bounded attempt log is the viewer's data
+# source. Optional like the validation integrations, for the same reason:
+# it pulls the `nexum-core` transport into the graph.
+nexum = ["navi-router/nexum"]
 
 # Inherit the workspace lint policy (pedantic clippy, no unsafe).
 [lints]
