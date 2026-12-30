@@ -78,7 +78,10 @@ itself; GPUI subtrees remain reachable through quoin's `rsx!` escape hatch
 - **Type‑safe hooks**: macros like `use_params!`, `use_search!`, and
   `use_loader_data!`.
 - **Deterministic matching**: static segments always win over dynamic ones,
-  with a ranked radix trie and structural route‑tree validation.
+  with a ranked radix trie and structural route‑tree validation — the
+  generated `build_route_tree()` fails fast at boot on a broken tree
+  (unknown parent, cycle, duplicate same‑kind pattern); `try_build_route_tree()`
+  returns the typed `RouteTreeError` instead of panicking.
 - **Link preloading**: `Render` / `Intent` (hover + delay) / `Viewport`
   strategies with per‑href de‑duplication. `Intent` preloads commit only
   while the hover stays armed — hovering a different link, a committed
