@@ -45,6 +45,12 @@ pub mod ids {
     pub const CACHE_PREVIEW: &str = "devtools-cache-preview";
     /// Search Params Inspector rows (docs/feature-parity.md §5.3).
     pub const SEARCH_TREE: &str = "devtools-search-tree";
+    /// Deep-link viewer section (nexum-plan.md Chunk 2; feature `nexum`).
+    #[cfg(feature = "nexum")]
+    pub const DEEP_LINKS: &str = "devtools-deep-links";
+    /// Deep-link viewer Clear button (same row).
+    #[cfg(feature = "nexum")]
+    pub const DEEP_LINK_CLEAR: &str = "devtools-deep-link-clear";
     /// The devtools panel / FAB root (shared focus handle).
     pub const ROOT: &str = "navi-devtools";
     /// The timeline virtual list.
@@ -452,6 +458,17 @@ impl DevtoolsModel {
     pub fn close_cache_preview(&mut self) {
         self.selected_cache_key = None;
         self.notify();
+    }
+
+    /// Clears the deep-link attempt log through the thread-current
+    /// `deep_link::DeepLinks` installation (nexum-plan.md Chunk 2, the
+    /// viewer's Clear action). A no-op without an installation.
+    #[cfg(feature = "nexum")]
+    pub fn clear_deep_link_log(&self) {
+        if let Some(deep_links) = navi_router::deep_link::try_current() {
+            deep_links.lock().clear_log();
+            self.notify();
+        }
     }
 
     /// Invalidates every cached query whose key contains `pattern`
@@ -2632,6 +2649,18 @@ fn render_state_tab(me: &SharedModel) -> Node {
                 )
                 .build(),
         ]));
+
+    // Deep-link viewer (nexum-plan.md Chunk 2, "DevTools Deep Link
+    // Viewer"): the bounded attempt log the integration records for this
+    // viewer, as a State-tab section like the Search Params Inspector.
+    #[cfg(feature = "nexum")]
+    {
+        let on_clear: Rc<dyn Fn()> = {
+            let me_cell = Rc::clone(me);
+            Rc::new(move || me_cell.borrow_mut().clear_deep_link_log())
+        };
+        container = container.child(crate::deep_link_viewer::render_section(&on_clear));
+    }
 
     container.build()
 }
