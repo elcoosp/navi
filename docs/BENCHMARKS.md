@@ -39,6 +39,22 @@ benchmarks.
 | location_new/query_hash | 446.0 ns | 325.2 ns | **−27%** |
 | location_new/coerce (7 values) | 760.5 ns | 632.7 ns | **−17%** |
 
+## NFR-PERF-001 — 10,000-route scale (docs/v0.2.0.md §4, docs/v0.3.0.md TC-PERF-001)
+
+The acceptance benchmark the decoupling SRS asked for: a tree of exactly
+10,000 routes with varying patterns (2,000 static, 3,000 one-hop dynamic,
+2,000 deep dynamic `/nested/n{i}/a/b/$c/d`, 2,000 optional-with-suffix,
+1,000 splat-terminated), then 100 deterministic pseudo-random matches per
+iteration (xorshift, so every run matches the same 100 paths and baselines
+compare). First recorded baseline (criterion median, this machine):
+
+| Benchmark | Median | Per match |
+| --- | ---: | ---: |
+| `match_path_10k/100_paths` | 16.17 µs | ≈ 161.7 ns |
+
+Reproduce: `cargo bench -p navi-router-core --bench core match_path_10k`.
+Regression gate: a re-run may not exceed 110% of this baseline (NFR-PERF-001).
+
 ## Navigation / history (per navigation)
 
 | Benchmark | Before | After | Δ |
