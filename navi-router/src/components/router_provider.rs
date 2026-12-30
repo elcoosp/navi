@@ -167,6 +167,15 @@ impl RouterProviderWithChildren {
             .iter()
             .map(|child| child())
             .collect::<Vec<_>>();
-        Node::div().children(children).build()
+        // The provider tree must fill the host container: the outlet
+        // contract ("the wrapper MUST fill the parent") and every
+        // size-relative layout inside the route tree assume a bounded
+        // ancestor. An auto-height wrapper resolves those percentages to
+        // content heights, so no nested scroll container can ever overflow
+        // (this is what kept the scroll-restoration demo inert).
+        Node::div()
+            .styles([quoin_ui::StyleCmd::SizeFull])
+            .children(children)
+            .build()
     }
 }
