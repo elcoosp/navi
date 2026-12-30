@@ -34,28 +34,70 @@ impl Default for NaviConfig {
 impl NaviConfig {
     /// Load configuration from a JSON file.
     ///
+    /// Relative `routes_directory` / `generated_route_tree` paths resolve
+    /// against the config file's own directory (not the process cwd), so a
+    /// config discovered above the working directory still points at its
+    /// project (docs/BRAINSTORM.md §6.6).
+    ///
     /// # Errors
     /// Returns an error when the file cannot be read or is not valid JSON
     /// with the expected fields.
     pub fn from_file(path: &str) -> anyhow::Result<Self> {
         let content = std::fs::read_to_string(path)?;
-        let config: NaviConfig = serde_json::from_str(&content)?;
+        let mut config: NaviConfig = serde_json::from_str(&content)?;
+        let base = std::path::Path::new(path)
+            .parent()
+            .unwrap_or(std::path::Path::new("."));
+        config.resolve_against(base);
         Ok(config)
     }
 
-    /// Discover `navi.config.json` by walking up from `start_dir` (inclusive).
-    /// Returns the default config when nothing is found.
+    /// Resolve the two relative paths against `base` (a no-op for absolute
+    /// paths and for an empty base, which keeps plain relative behavior).
+    /// Joined paths are normalized (`.` components dropped) so consumers
+    /// see `base/routes`, not `base/./routes`.
+    fn resolve_against(&mut self, base: &std::path::Path) {
+        if base.as_os_str().is_empty() {
+            return;
+        }
+        let normalize = |joined: std::path::PathBuf| -> String {
+            joined
+                .components()
+                .fold(std::path::PathBuf::new(), |acc, c| {
+                    if c == std::path::Component::CurDir {
+                        acc
+                    } else {
+                        acc.join(c)
+                    }
+                })
+                .to_string_lossy()
+                .into_owned()
+        };
+        if std::path::Path::new(&self.routes_directory).is_relative() {
+            self.routes_directory = normalize(base.join(&self.routes_directory));
+        }
+        if std::path::Path::new(&self.generated_route_tree).is_relative() {
+            self.generated_route_tree = normalize(base.join(&self.generated_route_tree));
+        }
+    }
+
+    /// Discover `navi.config.json` by walking up from `start_dir`
+    /// (inclusive). Returns the default config (resolved against
+    /// `start_dir`) when nothing is found.
     ///
     /// # Errors
     /// Returns an error when a candidate config exists but cannot be parsed.
     pub fn discover(start_dir: &std::path::Path) -> anyhow::Result<Self> {
-        for dir in start_dir.ancestors() {
+        let start = std::path::absolute(start_dir)?;
+        for dir in start.ancestors() {
             let candidate = dir.join("navi.config.json");
             if candidate.is_file() {
                 return Self::from_file(&candidate.to_string_lossy());
             }
         }
-        Ok(Self::default())
+        let mut default = Self::default();
+        default.resolve_against(&start);
+        Ok(default)
     }
 
     /// Get the ignore prefix, defaulting to `-`.
@@ -150,7 +192,16 @@ mod tests {
         .expect("write");
         let config = NaviConfig::from_file(&path.to_string_lossy()).expect("ok");
         let _ = std::fs::remove_file(&path);
-        assert_eq!(config.routes_directory, "./routes");
+        // Relative paths resolve against the config file's own directory,
+        // not the process cwd (docs/BRAINSTORM.md §6.6 discovery).
+        assert_eq!(
+            config.routes_directory,
+            path.parent().unwrap().join("routes").to_string_lossy()
+        );
+        assert_eq!(
+            config.generated_route_tree,
+            path.parent().unwrap().join("gen.rs").to_string_lossy()
+        );
     }
 
     #[test]
@@ -165,12 +216,20 @@ mod tests {
         .expect("write");
         let config = NaviConfig::discover(&nested).expect("ok");
         let _ = std::fs::remove_dir_all(&base);
-        assert_eq!(config.routes_directory, "./found");
+        // The discovered config's paths resolve against the config's own
+        // directory, so the walk-up lands on the project, not the cwd.
+        assert_eq!(
+            config.routes_directory,
+            base.join("found").to_string_lossy()
+        );
     }
 
     #[test]
     fn test_discover_falls_back_to_default() {
+        // With no candidate anywhere the defaults apply, resolved against
+        // the start directory so they stay meaningful from a subdirectory.
         let config = NaviConfig::discover(std::path::Path::new("/")).expect("ok");
-        assert_eq!(config.routes_directory, "./src/routes");
+        assert_eq!(config.routes_directory, "/src/routes");
+        assert_eq!(config.generated_route_tree, "/src/route_tree.gen.rs");
     }
 }
