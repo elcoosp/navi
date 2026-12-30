@@ -4740,10 +4740,12 @@ version = "0.2.0"
 dependencies = [
  "chrono",
  "log",
+ "navi-core",
  "navi-router",
  "quoin-core",
  "quoin-ui",
  "rs-query",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
 ]
