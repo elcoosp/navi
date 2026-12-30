@@ -30,6 +30,13 @@ struct AppView {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Deep-link consumer tick (nexum-plan.md Chunk 1): called once per
+        // render next to the host's driver polling; drains the hub and
+        // every bridged handle into the router and the attempt log the
+        // devtools viewer reads.
+        #[cfg(feature = "nexum")]
+        navi_router::deep_link::poll();
+
         // Bind the devtools keybindings once per app.
         self.renderer
             .ensure_keybindings(cx, &self.devtools.borrow().keybindings());
@@ -140,6 +147,26 @@ fn main() {
                     );
 
                     route_tree::register_routes();
+
+                    // Deep-link showcase (nexum-plan.md Chunk 1 Task 3):
+                    // install the integration for the demo `naviapp`
+                    // scheme (matches `package.metadata.bundle`
+                    // `osx_url_schemes`), hand over cold-start URLs found
+                    // on the command line (`cargo run -p example-app
+                    // --features nexum -- naviapp://settings`), then let
+                    // the per-render `poll()` drain the hub.
+                    #[cfg(feature = "nexum")]
+                    {
+                        let config = navi_router::deep_link::Config::new(["naviapp"]);
+                        match navi_router::deep_link::install(config) {
+                            Ok(_deep_links) => {
+                                navi_router::deep_link::push_launch_urls(std::env::args());
+                            }
+                            Err(error) => {
+                                eprintln!("deep-link install failed: {error}");
+                            }
+                        }
+                    }
 
                     let handle = provider.handle();
                     let query_client = handle.read().query_client.clone();
