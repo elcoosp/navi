@@ -56,7 +56,8 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       # The four validation integrations are mutually exclusive blanket impls;
       # lint each configuration separately instead of --all-features. The
-      # nexum deep-link integration lives on navi-router only.
+      # nexum deep-link integration lives on navi-router (the integration)
+      # and navi-devtools (the viewer consuming its attempt log).
       - name: Clippy per optional feature
         run: |
           for feature in validator garde validify valico nested-search; do
@@ -64,6 +65,7 @@ jobs:
             cargo clippy -p navi-router --features "$feature" --all-targets -- -D warnings
           done
           cargo clippy -p navi-router --features nexum --all-targets -- -D warnings
+          cargo clippy -p navi-devtools --features nexum --all-targets -- -D warnings
 
   test:
     name: Tests (${{ matrix.os }})
@@ -96,6 +98,7 @@ jobs:
             cargo test -p navi-router --features "$feature"
           done
           cargo test -p navi-router --features nexum
+          cargo test -p navi-devtools --features nexum
 
   coverage:
     name: Coverage
