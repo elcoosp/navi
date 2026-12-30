@@ -61,6 +61,12 @@ nexum = ["navi-router/nexum", "navi-devtools/nexum"]
 [build-dependencies]
 navi-codegen = { path = "../navi-codegen" }
 
+# Headless window tests (the scroll-restoration end-to-end suite): gpui's
+# test harness (`TestAppContext` + real draw cycles) runs without a display
+# server, so the demo wiring is proven through the real quoin adapter seam.
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+
 # Inherit the workspace lint policy (pedantic clippy, no unsafe).
 [lints]
 workspace = true
