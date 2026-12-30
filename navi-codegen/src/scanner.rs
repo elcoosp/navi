@@ -946,7 +946,20 @@ mod tests {
 
     #[test]
     fn test_nested_route_dirs_scan_with_parents() {
-        let (_d, config) = fixture(&[("users/$id.rs", DEFINE), ("users.rs", DEFINE)]);
+        // Distinct route type names: `scan_routes` de-duplicates by route id
+        // (the route type name) in `WalkDir` order, which is filesystem
+        // dependent — sharing one name here made the survivor (and hence
+        // this test) depend on the host's readdir order.
+        let (_d, config) = fixture(&[
+            (
+                "users/$id.rs",
+                "define_route!(UserIdRoute, path: \"/\", component: T);",
+            ),
+            (
+                "users.rs",
+                "define_route!(UsersRoute, path: \"/\", component: T);",
+            ),
+        ]);
         let routes = scan_routes(&config).expect("ok");
         let nested = routes
             .iter()
