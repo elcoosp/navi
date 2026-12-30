@@ -2,8 +2,8 @@
 pub use navi_router_core::{
     Blocker, BlockerDecision, BlockerId, History, LoaderMode, Location, MatchResult, NavOp,
     NavigateOptions, NavigationEffect, NotFound, PlannedLoaderStart, Redirect, RouteNode,
-    RoutePattern, RouteTree, RouterCore, ScrollIntoViewOptions, Segment, ValidateSearch,
-    ValidationError, ValidationResult, ViewTransitionOptions, not_found, redirect,
+    RoutePattern, RouteTree, RouteTreeError, RouterCore, ScrollIntoViewOptions, Segment,
+    ValidateSearch, ValidationError, ValidationResult, ViewTransitionOptions, not_found, redirect,
 };
 
 // Nested search-param helpers, gated on the `nested-search` feature.
