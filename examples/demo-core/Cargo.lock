@@ -3808,7 +3808,7 @@ dependencies = [
 [[package]]
 name = "gpui-base"
 version = "1.2.0"
-source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#66a90c06cde7e21e109f92ed2ffacf0f82731592"
+source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#78400abe61c5f116812c42730c133fc54e721a98"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -3843,6 +3843,8 @@ dependencies = [
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-segmentation",
+ "wasm-bindgen",
+ "web-sys",
  "web-time",
  "windows 0.62.2",
 ]
@@ -3850,7 +3852,7 @@ dependencies = [
 [[package]]
 name = "gpui-component"
 version = "1.2.0"
-source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#66a90c06cde7e21e109f92ed2ffacf0f82731592"
+source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#78400abe61c5f116812c42730c133fc54e721a98"
 dependencies = [
  "anyhow",
  "core-text",
@@ -3897,7 +3899,7 @@ dependencies = [
 [[package]]
 name = "gpui-component-macros"
 version = "1.2.0"
-source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#66a90c06cde7e21e109f92ed2ffacf0f82731592"
+source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#78400abe61c5f116812c42730c133fc54e721a98"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -4265,7 +4267,7 @@ dependencies = [
 [[package]]
 name = "gpui-kit"
 version = "1.2.0"
-source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#66a90c06cde7e21e109f92ed2ffacf0f82731592"
+source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#78400abe61c5f116812c42730c133fc54e721a98"
 dependencies = [
  "gpui",
  "gpui-base",
@@ -4280,7 +4282,7 @@ dependencies = [
 [[package]]
 name = "gpui-kit-assets"
 version = "1.2.0"
-source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#66a90c06cde7e21e109f92ed2ffacf0f82731592"
+source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#78400abe61c5f116812c42730c133fc54e721a98"
 dependencies = [
  "gpui",
 ]
