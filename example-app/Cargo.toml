@@ -53,6 +53,9 @@ validator = ["navi-router/validator", "dep:validator"]
 garde = ["navi-router/garde", "dep:garde"]
 validify = ["navi-router/validify", "dep:validify"]
 valico = ["navi-router/valico", "dep:valico", "dep:schemars"]
+# Deep-link showcase (nexum-plan.md Chunk 1 Task 3): the `naviapp` scheme
+# hand-off, the cold-start CLI URLs and the devtools Deep Links viewer.
+nexum = ["navi-router/nexum", "navi-devtools/nexum"]
 
 # Enable all for testing
 [build-dependencies]
