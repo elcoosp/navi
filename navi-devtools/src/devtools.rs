@@ -9,8 +9,9 @@
 //! invalidate and remove actions; the router state inspector; the FAB /
 //! expanded panel toggle; and the full keyboard shortcut set.
 
+use crate::json_tree::{flatten_json, render_json_rows};
 use navi_router::{
-    LoaderState, Navigator, NotFoundMode, RouterEvent, RouterHandle,
+    AnyData, LoaderState, Navigator, NotFoundMode, RouterEvent, RouterHandle,
     event_bus::{self, TimedEvent},
 };
 use quoin_ui::node::{NodeEventCtx, StyleCmd};
@@ -18,10 +19,12 @@ use quoin_ui::{
     InputValues, Node, NodeKeySpec, StyledRun, TextColor, ThemeToken, button, clipboard,
     data_table, input, tab_bar, virtual_list,
 };
-use rs_query::QueryClient;
+use rs_query::{InvalidateQueryFilters, QueryClient, QueryFilters, QueryKey, RefetchType};
+use rustc_hash::FxHashSet;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 pub use crate::timeline::{DevtoolsEvent, LoggedEvent};
@@ -35,6 +38,13 @@ pub mod ids {
     pub const TREE_SEARCH: &str = "devtools-tree-search";
     /// Route tester path input.
     pub const ROUTE_TEST: &str = "devtools-route-test";
+    /// Cache pattern-invalidation input (detailed plan Chunk 8, "Enhance
+    /// Cache Tab").
+    pub const CACHE_PATTERN: &str = "devtools-cache-pattern";
+    /// Cache data-preview rows (same task, "data preview" step).
+    pub const CACHE_PREVIEW: &str = "devtools-cache-preview";
+    /// Search Params Inspector rows (docs/feature-parity.md §5.3).
+    pub const SEARCH_TREE: &str = "devtools-search-tree";
     /// The devtools panel / FAB root (shared focus handle).
     pub const ROOT: &str = "navi-devtools";
     /// The timeline virtual list.
@@ -295,6 +305,16 @@ pub struct DevtoolsModel {
     query_client: QueryClient,
     /// Active cache sort: `(column key, ascending)`.
     cache_sort: Option<(String, bool)>,
+    /// Cache row selected for the data preview (detailed plan Chunk 8,
+    /// "Enhance Cache Tab"); selecting it again deselects.
+    selected_cache_key: Option<String>,
+    /// Outcome of the last pattern invalidation: `(pattern, count)`.
+    last_pattern_invalidated: Option<(String, usize)>,
+    /// JSON paths collapsed inside the cache data preview.
+    cache_preview_collapsed: FxHashSet<String>,
+    /// JSON paths collapsed inside the Search Params Inspector
+    /// (docs/feature-parity.md §5.3).
+    search_collapsed: FxHashSet<String>,
     /// Desired timeline-search override (tour hooks); cleared by edits.
     timeline_override: Option<String>,
     /// Input id to focus after the next render.
@@ -321,6 +341,10 @@ impl DevtoolsModel {
             collapsed_route_nodes: HashSet::new(),
             query_client,
             cache_sort: None,
+            selected_cache_key: None,
+            last_pattern_invalidated: None,
+            cache_preview_collapsed: FxHashSet::default(),
+            search_collapsed: FxHashSet::default(),
             timeline_override: None,
             focus_request: None,
             refresh,
@@ -377,6 +401,81 @@ impl DevtoolsModel {
         if self.selected_tab != tab {
             self.set_selected_tab(tab);
         }
+    }
+
+    // -------------------------------------------------------------------
+    // Inspectors (docs/feature-parity.md §5.3 + detailed plan Chunk 8)
+    // -------------------------------------------------------------------
+
+    /// The query client backing the cache tab — the same shared client the
+    /// router state mutates, so previews and invalidations observe live
+    /// loader data.
+    #[must_use]
+    pub fn query_client(&self) -> &QueryClient {
+        &self.query_client
+    }
+
+    /// Expands or collapses one JSON path in the Search Params Inspector
+    /// (§5.3). Paths start collapsed-none (everything visible); toggling
+    /// a path hides its subtree until toggled again.
+    pub fn toggle_search_node(&mut self, path: &str) {
+        if !path.is_empty() && !self.search_collapsed.contains(path) {
+            self.search_collapsed.insert(path.to_string());
+        } else {
+            self.search_collapsed.remove(path);
+        }
+        self.notify();
+    }
+
+    /// Expands or collapses one JSON path in the cache data preview.
+    pub fn toggle_cache_preview_node(&mut self, path: &str) {
+        if !path.is_empty() && !self.cache_preview_collapsed.contains(path) {
+            self.cache_preview_collapsed.insert(path.to_string());
+        } else {
+            self.cache_preview_collapsed.remove(path);
+        }
+        self.notify();
+    }
+
+    /// Selects a cache row for the data preview; selecting the row again
+    /// deselects it.
+    pub fn select_cache_entry(&mut self, key: &str) {
+        let next = match &self.selected_cache_key {
+            Some(selected) if selected == key => None,
+            _ => Some(key.to_string()),
+        };
+        self.selected_cache_key = next;
+        self.notify();
+    }
+
+    /// Closes the cache data preview.
+    pub fn close_cache_preview(&mut self) {
+        self.selected_cache_key = None;
+        self.notify();
+    }
+
+    /// Invalidates every cached query whose key contains `pattern`
+    /// (substring, `TanStack` `predicate` style) through
+    /// `rs_query`'s filtered-invalidation seam: matching entries go stale,
+    /// their in-flight runs are cancelled. A blank pattern is a no-op.
+    /// Returns the number of invalidated entries (surfaced in the tab).
+    pub fn invalidate_by_pattern(&mut self, pattern: &str) -> usize {
+        let trimmed = pattern.trim();
+        if trimmed.is_empty() {
+            return 0;
+        }
+        let needle = trimmed.to_string();
+        let filters = QueryFilters::all()
+            .predicate(move |snapshot| snapshot.key.cache_key().contains(&needle));
+        let invalidated = self
+            .query_client
+            .invalidate_queries_filtered(InvalidateQueryFilters {
+                filters,
+                refetch_type: RefetchType::All,
+            });
+        self.last_pattern_invalidated = Some((trimmed.to_string(), invalidated));
+        self.notify();
+        invalidated
     }
 
     /// Screenshot-tour hook: replace the timeline search text.
@@ -570,7 +669,7 @@ fn render_panel(me: &SharedModel, inputs: &dyn InputValues, viewport: (f32, f32)
         DevtoolsTab::Routes => render_routes_tab(me, inputs),
         DevtoolsTab::Cache => render_cache_tab(me),
         DevtoolsTab::Timeline => render_timeline_tab(me, inputs),
-        DevtoolsTab::State => render_state_tab(),
+        DevtoolsTab::State => render_state_tab(me),
     };
 
     // Header row: icon + title + close button.
@@ -1897,6 +1996,8 @@ fn render_cache_tab(me: &SharedModel) -> Node {
                     let invalidate_key = key.clone();
                     let me_invalidate = Rc::clone(&me_cell);
                     let me_remove = Rc::clone(&me_cell);
+                    let me_inspect = Rc::clone(&me_cell);
+                    let inspect_key = key.clone();
                     Node::div()
                         .styles([StyleCmd::Flex, StyleCmd::ItemsCenter, StyleCmd::Gap(4.0)])
                         .child(
@@ -1910,6 +2011,18 @@ fn render_cache_tab(me: &SharedModel) -> Node {
                                         &rs_query::QueryKey::new(invalidate_key.clone()),
                                     );
                                     me_invalidate.borrow().notify();
+                                }),
+                        )
+                        .child(
+                            // Data preview toggle (detailed plan Chunk 8,
+                            // "Enhance Cache Tab" — data preview step).
+                            button(format!("cache-inspect-{key}"))
+                                .icon("search")
+                                .ghost()
+                                .xsmall()
+                                .tooltip("Preview payload")
+                                .on_click(move |_ctx| {
+                                    me_inspect.borrow_mut().select_cache_entry(&inspect_key);
                                 }),
                         )
                         .child(
@@ -2003,7 +2116,50 @@ fn render_cache_tab(me: &SharedModel) -> Node {
             .build()
     };
 
-    Node::div()
+    // Pattern invalidation row (detailed plan Chunk 8, "Enhance Cache
+    // Tab"): a substring pattern over cache keys, run through rs-query's
+    // filtered invalidation. The handler reads the live input value the
+    // way the route tester does.
+    let pattern_row = Node::div()
+        .styles([StyleCmd::Flex, StyleCmd::ItemsCenter, StyleCmd::Gap(8.0)])
+        .child(
+            input(ids::CACHE_PATTERN)
+                .placeholder("Invalidate keys containing…")
+                .prefix_icon("search")
+                .cleanable()
+                .small()
+                .build(),
+        )
+        .child(
+            button("cache-pattern-invalidate")
+                .label("Invalidate")
+                .ghost()
+                .small()
+                .tooltip("Mark every matching entry stale and cancel its in-flight run")
+                .on_click(action_handler(me, |model, ctx| {
+                    let pattern = ctx.input_value(ids::CACHE_PATTERN).unwrap_or_default();
+                    model.invalidate_by_pattern(&pattern);
+                })),
+        );
+
+    // The invalidation outcome, when one has run.
+    let pattern_row = {
+        let last = me.borrow().last_pattern_invalidated.clone();
+        if let Some((pattern, count)) = last {
+            pattern_row.child(
+                Node::div()
+                    .id("cache-pattern-count")
+                    .styles([StyleCmd::TextColor(TextColor::Token(
+                        ThemeToken::MutedForeground,
+                    ))])
+                    .child(format!("Invalidated {count} (pattern \"{pattern}\")")),
+            )
+        } else {
+            pattern_row
+        }
+    };
+
+    let mut tab = Node::div()
         .styles([
             StyleCmd::Flex,
             StyleCmd::FlexCol,
@@ -2011,15 +2167,151 @@ fn render_cache_tab(me: &SharedModel) -> Node {
             StyleCmd::SizeFull,
         ])
         .child(header)
-        .child(body)
-        .build()
+        .child(pattern_row)
+        .child(body);
+
+    // Data preview for the selected row (same task): the entry's loader
+    // payload rendered as a collapsible JSON tree.
+    let selected = me.borrow().selected_cache_key.clone();
+    if let Some(key) = selected {
+        tab = tab.child(render_cache_preview(me, &key));
+    }
+
+    tab.build()
+}
+
+/// Extracts a JSON snapshot from a cached loader payload. Loader data is
+/// stored as `AnyData`; JSON payloads render as a tree, anything else
+/// reports itself as not previewable instead of faking a tree.
+fn cache_preview_payload(data: &AnyData) -> Option<serde_json::Value> {
+    if let Some(wrapped) = data.downcast_ref::<Arc<serde_json::Value>>() {
+        return Some((**wrapped).clone());
+    }
+    data.downcast_ref::<serde_json::Value>().cloned()
+}
+
+fn render_cache_preview(me: &SharedModel, key: &str) -> Node {
+    let collapsed = me.borrow().cache_preview_collapsed.clone();
+    let payload = me
+        .borrow()
+        .query_client()
+        .get_query_data::<AnyData>(&QueryKey::new(key))
+        .and_then(|data| cache_preview_payload(&data));
+
+    let close = button("cache-preview-close")
+        .icon("close")
+        .ghost()
+        .xsmall()
+        .tooltip("Close preview")
+        .on_click(action_handler(me, |model, _ctx| {
+            model.close_cache_preview();
+        }));
+
+    let title_row = Node::div()
+        .styles([
+            StyleCmd::Flex,
+            StyleCmd::ItemsCenter,
+            StyleCmd::JustifyBetween,
+        ])
+        .child(section_title(
+            &format!("Preview — {key}"),
+            "info",
+            ThemeToken::Info,
+        ))
+        .child(close)
+        .build();
+
+    let mut children = vec![title_row];
+
+    match payload {
+        Some(value) => {
+            let on_toggle: Rc<dyn Fn(String)> = {
+                let me_cell = Rc::clone(me);
+                Rc::new(move |path: String| {
+                    me_cell.borrow_mut().toggle_cache_preview_node(&path);
+                    me_cell.borrow().notify();
+                })
+            };
+            let rows = flatten_json(&value, &collapsed);
+            children.push(
+                Node::div()
+                    .id(ids::CACHE_PREVIEW)
+                    .styles([
+                        StyleCmd::Flex,
+                        StyleCmd::FlexCol,
+                        StyleCmd::Gap(2.0),
+                        StyleCmd::Padding(8.0),
+                    ])
+                    .child(render_json_rows(
+                        ids::CACHE_PREVIEW,
+                        &rows,
+                        &collapsed,
+                        &on_toggle,
+                    ))
+                    .build(),
+            );
+        }
+        None => {
+            children.push(
+                Node::div()
+                    .styles([StyleCmd::TextColor(TextColor::Token(
+                        ThemeToken::MutedForeground,
+                    ))])
+                    .child("Payload type not previewable (non-JSON loader data)")
+                    .build(),
+            );
+        }
+    }
+
+    section_card(children)
 }
 
 // ---------------------------------------------------------------------------
 // State tab
 // ---------------------------------------------------------------------------
 
-fn render_state_tab() -> Node {
+/// The Search Params Inspector (docs/feature-parity.md §5.3): the active
+/// route's committed search — defaults filled, middleware run exactly once
+/// per navigation — rendered as a collapsible JSON tree. The tree re-reads
+/// the live location on every render, so committed navigations update it
+/// without any extra subscription. An empty search keeps the flat `None`
+/// row.
+fn search_inspector_section(
+    search: &serde_json::Value,
+    search_display: &str,
+    has_search: bool,
+    collapsed: &FxHashSet<String>,
+    on_toggle: &Rc<dyn Fn(String)>,
+) -> Node {
+    if !has_search {
+        return label_row(
+            "Search Params",
+            search_display.to_string(),
+            TextColor::Token(ThemeToken::Foreground),
+        );
+    }
+
+    let rows = flatten_json(search, collapsed);
+    section_card(vec![
+        label_row(
+            "Search Params",
+            search_display.to_string(),
+            TextColor::Token(ThemeToken::Foreground),
+        ),
+        Node::div()
+            .id(ids::SEARCH_TREE)
+            .styles([StyleCmd::Flex, StyleCmd::FlexCol, StyleCmd::Gap(2.0)])
+            .child(render_json_rows(
+                ids::SEARCH_TREE,
+                &rows,
+                collapsed,
+                on_toggle,
+            ))
+            .build(),
+    ])
+}
+
+fn render_state_tab(me: &SharedModel) -> Node {
     let mut container =
         Node::div().styles([StyleCmd::Flex, StyleCmd::FlexCol, StyleCmd::Gap(12.0)]);
 
@@ -2058,10 +2350,21 @@ fn render_state_tab() -> Node {
     drop(state);
 
     let search_str = format_search(&loc.search);
-    let search_display = if search_str.is_empty() {
-        "None".to_string()
-    } else {
+    let has_search = !search_str.is_empty();
+    let search_display = if has_search {
         search_str
+    } else {
+        "None".to_string()
+    };
+    // Snapshot the inspector's collapse state before building nodes with
+    // model-capturing handlers (short-lived borrows only).
+    let search_collapsed = me.borrow().search_collapsed.clone();
+    let search_toggle: Rc<dyn Fn(String)> = {
+        let me_cell = Rc::clone(me);
+        Rc::new(move |path: String| {
+            me_cell.borrow_mut().toggle_search_node(&path);
+            me_cell.borrow().notify();
+        })
     };
 
     if is_blocked {
@@ -2166,10 +2469,12 @@ fn render_state_tab() -> Node {
                 loc.pathname.clone(),
                 TextColor::Token(ThemeToken::Primary),
             ))
-            .child(label_row(
-                "Search Params",
-                search_display,
-                TextColor::Token(ThemeToken::Foreground),
+            .child(search_inspector_section(
+                &loc.search,
+                &search_display,
+                has_search,
+                &search_collapsed,
+                &search_toggle,
             ))
             .child(label_row(
                 "Can Go Back",
