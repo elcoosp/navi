@@ -545,8 +545,8 @@ impl RouterHandle {
         // The handle is deliberately shared as `Arc` even though the state
         // hosts `Rc`-based UI seams: the router is bound to the window's
         // UI thread, and cross-thread use is guarded by `SendWrapper` at
-        // the embedding layer.
-        #[expect(clippy::arc_with_non_send_sync)]
+        // the embedding layer (`arc_with_non_send_sync` is allowed with
+        // this rationale in the workspace lints table).
         Self {
             state: Arc::new(RwLock::new(state)),
         }
