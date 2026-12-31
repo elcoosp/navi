@@ -77,10 +77,16 @@ fn location_signal() -> Option<Signal<String>> {
 
 /// Pushes `address` to the reactive location signal, the NSH app URL (when
 /// [`Navi::sync_address`] turned that on) and the TSX change listeners.
+///
+/// Without an entered reactive runtime (a module-level call, such as the
+/// app's startup `configure`) the core's ambient state cannot be touched:
+/// there is no signal to update, no URL to set and no TSX listener yet, so
+/// there is nothing to publish.
 fn publish(address: &str) {
-    if let Some(signal) = location_signal()
-        && signal.get_untracked() != address
-    {
+    let Some(signal) = location_signal() else {
+        return;
+    };
+    if signal.get_untracked() != address {
         let _ = signal.try_set(address.to_string());
     }
     if SYNC_ADDRESS.load(Ordering::Relaxed) {
@@ -115,6 +121,7 @@ fn commit(f: impl FnOnce(&mut NaviEngine) -> bool) -> bool {
 /// [`Navi::configure`] (a JSON manifest) instead. Returns the initial
 /// address.
 pub fn install(tree: RouteTree, initial: &str) -> String {
+    SYNC_ADDRESS.store(false, Ordering::Relaxed);
     let address = {
         let mut engine = ENGINE.lock();
         *engine = NaviEngine::new(tree, initial);
@@ -147,6 +154,18 @@ impl From<RouteMatch> for MatchedRoute {
 #[module]
 pub struct Navi;
 
+/// Installs the route table from a JSON manifest, starting at `initial`
+/// (the manifest's `initial`, else `"/"`).
+fn configure_manifest(manifest: &str, initial: Option<String>) -> Result<(), JsError> {
+    let (tree, manifest_initial) = parse_manifest(manifest)
+        .map_err(|message| JsError::Error(message).with_code(ERR_MANIFEST))?;
+    let initial = initial
+        .or(manifest_initial)
+        .unwrap_or_else(|| "/".to_string());
+    let _ = install(tree, &initial);
+    Ok(())
+}
+
 #[module]
 impl Navi {
     /// Installs the route table from a JSON manifest, starting at
@@ -165,14 +184,12 @@ impl Navi {
         clippy::needless_pass_by_value,
         reason = "the NSH module boundary takes owned JS strings"
     )]
-    pub fn configure(manifest: String, initial: Option<String>) -> Result<(), JsError> {
-        let (tree, manifest_initial) = parse_manifest(&manifest)
-            .map_err(|message| JsError::Error(message).with_code(ERR_MANIFEST))?;
-        let initial = initial
-            .or(manifest_initial)
-            .unwrap_or_else(|| "/".to_string());
-        let _ = install(tree, &initial);
-        Ok(())
+    pub fn configure(
+        manifest: String,
+        initial: Option<String>,
+        _cx: &mut ModuleCx,
+    ) -> Result<(), JsError> {
+        configure_manifest(&manifest, initial)
     }
 
     /// Matches `path` against the route table without navigating; returns
@@ -217,53 +234,55 @@ impl Navi {
     }
 
     /// Navigates to `path`, pushing a history entry (or replacing the
-    /// current one when `replace` is true). Returns whether a route matched
-    /// and the move was committed.
-    #[must_use]
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "the NSH module boundary takes owned JS strings"
-    )]
-    pub fn navigate(path: String, replace: Option<bool>) -> bool {
-        commit(|engine| engine.navigate(&path, replace))
-    }
-
-    /// Pushes a new history entry for `path`. Returns whether a route
+    /// current one when `replace` is true). Resolves with whether a route
     /// matched and the move was committed.
     #[must_use]
     #[expect(
         clippy::needless_pass_by_value,
         reason = "the NSH module boundary takes owned JS strings"
     )]
-    pub fn push(path: String) -> bool {
-        commit(|engine| engine.push(&path))
+    pub fn navigate(path: String, replace: Option<bool>, _cx: &mut ModuleCx) -> bool {
+        commit(|engine| engine.navigate(&path, replace))
     }
 
-    /// Replaces the current history entry with `path`. Returns whether a
+    /// Pushes a new history entry for `path`. Resolves with whether a
     /// route matched and the move was committed.
     #[must_use]
     #[expect(
         clippy::needless_pass_by_value,
         reason = "the NSH module boundary takes owned JS strings"
     )]
-    pub fn replace(path: String) -> bool {
+    pub fn push(path: String, _cx: &mut ModuleCx) -> bool {
+        commit(|engine| engine.push(&path))
+    }
+
+    /// Replaces the current history entry with `path`. Resolves with
+    /// whether a route matched and the move was committed.
+    #[must_use]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "the NSH module boundary takes owned JS strings"
+    )]
+    pub fn replace(path: String, _cx: &mut ModuleCx) -> bool {
         commit(|engine| engine.replace(&path))
     }
 
-    /// Steps back one history entry. Returns whether the history moved.
+    /// Steps back one history entry. Resolves with whether the history
+    /// moved.
     #[must_use]
-    pub fn back() -> bool {
+    pub fn back(_cx: &mut ModuleCx) -> bool {
         commit(NaviEngine::back)
     }
 
-    /// Steps forward one history entry. Returns whether the history moved.
+    /// Steps forward one history entry. Resolves with whether the history
+    /// moved.
     #[must_use]
-    pub fn forward() -> bool {
+    pub fn forward(_cx: &mut ModuleCx) -> bool {
         commit(NaviEngine::forward)
     }
 
     /// Moves `delta` entries in the history (clamped to the valid range).
-    pub fn go(delta: i32) {
+    pub fn go(delta: i32, _cx: &mut ModuleCx) {
         let _ = commit(|engine| {
             let before = engine.address();
             engine.go(delta as isize);
@@ -284,10 +303,11 @@ impl Navi {
     }
 
     /// Turns publication of the current location as the app's URL
-    /// (`UrlScheme`'s `setUrl`, on by default) on or off; returns the new
-    /// state. Deep-link intake (`UrlScheme.on("open", ...)`) stays in TSX.
+    /// (`UrlScheme`'s `setUrl`, off by default) on or off; resolves with
+    /// the new state. Deep-link intake (`UrlScheme.on("open", ...)`) stays
+    /// in TSX.
     #[must_use]
-    pub fn sync_address(enabled: Option<bool>) -> bool {
+    pub fn sync_address(enabled: Option<bool>, _cx: &mut ModuleCx) -> bool {
         let enabled = enabled.unwrap_or(true);
         SYNC_ADDRESS.store(enabled, Ordering::Relaxed);
         if enabled {
@@ -317,9 +337,17 @@ mod tests {
         ]
     }"#;
 
+    fn push(path: &str) -> bool {
+        commit(|engine| engine.push(path))
+    }
+
+    fn replace(path: &str) -> bool {
+        commit(|engine| engine.replace(path))
+    }
+
     #[test]
     fn module_api_drives_the_rust_engine() {
-        Navi::configure(MANIFEST.to_string(), None).expect("configures");
+        configure_manifest(MANIFEST, None).expect("configures");
         assert_eq!(Navi::current(), "/");
 
         let matched = Navi::match_path("/users/42".to_string()).expect("matches");
@@ -327,28 +355,28 @@ mod tests {
         assert_eq!(matched.params.get("id").map(String::as_str), Some("42"));
         assert!(Navi::match_path("/nope".to_string()).is_none());
 
-        assert!(Navi::push("/users/1".to_string()));
+        assert!(push("/users/1"));
         assert_eq!(Navi::current(), "/users/1");
         assert!(Navi::can_go_back());
-        assert!(Navi::back());
+        assert!(commit(NaviEngine::back));
         assert_eq!(Navi::current(), "/");
-        assert!(Navi::forward());
+        assert!(commit(NaviEngine::forward));
         assert_eq!(Navi::current(), "/users/1");
-        assert!(Navi::replace("/users/2".to_string()));
+        assert!(replace("/users/2"));
         assert_eq!(Navi::current(), "/users/2");
-        assert!(Navi::navigate("/users/3".to_string(), Some(true)));
+        assert!(commit(|engine| engine.navigate("/users/3", Some(true))));
         assert_eq!(Navi::current(), "/users/3");
-        assert!(!Navi::push("/nope".to_string()));
+        assert!(!push("/nope"));
         assert_eq!(Navi::current(), "/users/3");
         assert!(Navi::can_go_back());
-        assert!(Navi::back());
+        assert!(commit(NaviEngine::back));
         assert_eq!(Navi::current(), "/");
         assert!(!Navi::can_go_back());
     }
 
     #[test]
     fn bad_manifest_throws_a_coded_error() {
-        let error = Navi::configure("{}".to_string(), None).expect_err("empty manifest fails");
+        let error = configure_manifest("{}", None).expect_err("empty manifest fails");
         assert!(matches!(error, JsError::Fields(_)));
     }
 }

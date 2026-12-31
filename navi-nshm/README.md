@@ -28,7 +28,7 @@ Then import `Navi` from the specifier:
 import { mount, signal, Text, View } from "nsh";
 import { Navi } from "navi-router";
 
-Navi.configure(
+await Navi.configure(
   JSON.stringify({
     initial: "/",
     routes: [
@@ -47,7 +47,7 @@ function App() {
     <View>
       <Text>{location()}</Text>
       <Text>{match ? `${match.routeId} ${JSON.stringify(match.params)}` : "no match"}</Text>
-      <View onPress={() => Navi.push("/users/42")}><Text>Open user</Text></View>
+      <View onPress={() => { void Navi.push("/users/42"); }}><Text>Open user</Text></View>
     </View>
   );
 }
@@ -65,17 +65,17 @@ needs to display unmatched paths.
 
 | Member | Signature | Notes |
 | --- | --- | --- |
-| `configure` | `(manifest: string, initial?: string) => void` | Installs the route table from a JSON manifest. |
+| `configure` | `(manifest: string, initial?: string) => Promise<void>` | Installs the route table from a JSON manifest (await it before `location()`). |
 | `matchPath` | `(path: string) => { routeId, params } \| null` | Pure match, query/hash ignored. |
 | `current` | `() => string` | Current location (`pathname?query#hash`). |
 | `location` | `() => Promise<Accessor<string>>` | Reactive accessor; await once, call in JSX. |
 | `onChange` | `(listener: (location: string) => void) => () => void` | Returns the stop function. |
-| `navigate` | `(path: string, replace?: boolean) => boolean` | Returns whether a route matched. |
-| `push` / `replace` | `(path: string) => boolean` | History push / replace. |
-| `back` / `forward` | `() => boolean` | Returns whether the history moved. |
+| `navigate` | `(path: string, replace?: boolean) => Promise<boolean>` | Resolves with whether a route matched. |
+| `push` / `replace` | `(path: string) => Promise<boolean>` | History push / replace. |
+| `back` / `forward` | `() => Promise<boolean>` | Resolves with whether the history moved. |
 | `go` | `(delta: number) => void` | Relative history move. |
 | `canGoBack` / `canGoForward` | `() => boolean` | History bounds. |
-| `syncAddress` | `(enabled?: boolean) => boolean` | Publishes the location as the NSH app URL (`UrlScheme`). |
+| `syncAddress` | `(enabled?: boolean) => Promise<boolean>` | Publishes the location as the NSH app URL (`UrlScheme`). |
 
 Deep links (`UrlScheme.on("open", ...)`) stay in TSX: parse the URL and call
 `Navi.navigate(path)`. Address publication (`UrlScheme.setUrl`) can be turned
