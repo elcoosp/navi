@@ -149,6 +149,26 @@ pub struct DeepLinks {
 }
 
 impl DeepLinks {
+    /// Creates a deep-link integration with a validated config, owned by
+    /// the caller instead of the thread-current slot (for hosts that keep
+    /// one router per surface and no thread-local state).
+    ///
+    /// # Errors
+    /// Returns the nexum error when the config fails validation (invalid
+    /// scheme, app-link mismatch, ...).
+    pub fn new(config: Config) -> Result<Self, nexum_core::Error> {
+        config.validate()?;
+        let hub = DeepLinkHub::new();
+        let own = hub.handle();
+        Ok(Self {
+            config,
+            hub,
+            own,
+            bridges: Vec::new(),
+            log: DeepLinkLog::with_capacity(DEFAULT_DEEP_LINK_LOG_CAPACITY),
+        })
+    }
+
     /// The nexum config the integration was installed with.
     #[must_use]
     pub fn config(&self) -> &Config {
@@ -179,6 +199,18 @@ impl DeepLinks {
         self.log.clear();
     }
 
+    /// Pushes every launch-argument URL the config recognizes (cold-start
+    /// deep links) into the hub as [`Source::CommandLine`] events.
+    pub fn push_launch_urls<I>(&self, args: I)
+    where
+        I: IntoIterator,
+        I::Item: AsRef<str>,
+    {
+        for url in self.config.extract_launch_urls(args) {
+            self.hub.push_launch_url(url);
+        }
+    }
+
     /// Drains the hub and every bridged handle into the thread-current
     /// router. Returns the records produced by this pass.
     ///
@@ -188,15 +220,26 @@ impl DeepLinks {
     /// the URL joins the pending-navigation protocol and records
     /// `Blocked`; otherwise the navigation commits synchronously and
     /// records `Success` with the landed pathname.
+    #[cfg(feature = "thread-local")]
     pub fn poll(&mut self) -> Vec<DeepLinkRecord> {
+        let router = crate::RouterHandle::try_current();
+        self.poll_inner(router.as_ref())
+    }
+
+    /// Drains the hub and every bridged handle into the given router
+    /// (the explicit-handle counterpart of [`DeepLinks::poll`]).
+    pub fn poll_with(&mut self, router: &crate::RouterHandle) -> Vec<DeepLinkRecord> {
+        self.poll_inner(Some(router))
+    }
+
+    fn poll_inner(&mut self, router: Option<&crate::RouterHandle>) -> Vec<DeepLinkRecord> {
         let mut events: Vec<DeepLinkEvent> = self.own.drain_events();
         for handle in &self.bridges {
             events.extend(handle.drain_events());
         }
-        let router = crate::RouterHandle::try_current();
         let mut records = Vec::with_capacity(events.len());
         for event in events {
-            let Some(record) = Self::process(event, router.as_ref()) else {
+            let Some(record) = Self::process(event, router) else {
                 continue;
             };
             self.log.push(record.clone());
@@ -253,17 +296,9 @@ thread_local! {
 /// # Errors
 /// Returns the nexum error when the config fails validation (invalid
 /// scheme, app-link mismatch, ...).
+#[cfg(feature = "thread-local")]
 pub fn install(config: Config) -> Result<Arc<Mutex<DeepLinks>>, nexum_core::Error> {
-    config.validate()?;
-    let hub = DeepLinkHub::new();
-    let own = hub.handle();
-    let deep_links = Arc::new(Mutex::new(DeepLinks {
-        config,
-        hub,
-        own,
-        bridges: Vec::new(),
-        log: DeepLinkLog::with_capacity(DEFAULT_DEEP_LINK_LOG_CAPACITY),
-    }));
+    let deep_links = Arc::new(Mutex::new(DeepLinks::new(config)?));
     DEEP_LINKS.with(|slot| *slot.borrow_mut() = Some(Arc::clone(&deep_links)));
     Ok(deep_links)
 }
@@ -284,6 +319,7 @@ pub fn current() -> Arc<Mutex<DeepLinks>> {
 }
 
 /// Drains the thread-current installation. No-op without an installation.
+#[cfg(feature = "thread-local")]
 pub fn poll() {
     if let Some(deep_links) = try_current() {
         deep_links.lock().poll();
@@ -292,6 +328,7 @@ pub fn poll() {
 
 /// Convenience: pushes every launch-argument URL the config recognizes
 /// (cold-start deep links) into the hub as [`Source::CommandLine`] events.
+#[cfg(feature = "thread-local")]
 pub fn push_launch_urls<I>(args: I)
 where
     I: IntoIterator,
@@ -302,9 +339,7 @@ where
         return;
     };
     let deep_links = deep_links.lock();
-    for url in deep_links.config.extract_launch_urls(args) {
-        deep_links.hub.push_launch_url(url);
-    }
+    deep_links.push_launch_urls(args);
 }
 
 /// Sleep helper re-exported for host drivers (parity with the router's

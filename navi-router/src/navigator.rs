@@ -16,6 +16,7 @@ impl Navigator {
     ///
     /// # Panics
     /// Panics when no router is installed on this thread.
+    #[cfg(feature = "thread-local")]
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -28,6 +29,7 @@ impl Navigator {
     ///
     /// # Panics
     /// Panics when no router is installed on this thread.
+    #[cfg(feature = "thread-local")]
     #[must_use]
     pub fn from_route(base: impl Into<String>) -> Self {
         let handle = RouterHandle::current();
@@ -127,10 +129,12 @@ impl Navigator {
         });
         self.handle.refresh();
     }
+    #[cfg(feature = "thread-local")]
     #[must_use]
     pub fn can_go_back() -> bool {
         RouterHandle::current().read().can_go_back()
     }
+    #[cfg(feature = "thread-local")]
     #[must_use]
     pub fn can_go_forward() -> bool {
         RouterHandle::current().read().can_go_forward()
@@ -198,6 +202,7 @@ impl Navigator {
     }
 }
 
+#[cfg(feature = "thread-local")]
 impl Default for Navigator {
     fn default() -> Self {
         Self::new()

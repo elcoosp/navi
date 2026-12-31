@@ -29,7 +29,12 @@ rs-query = { workspace = true }
 
 
 [features]
-default = []
+default = ["thread-local"]
+# Thread-current router access (`RouterHandle::current`, `Navigator::new`,
+# `event_bus` free functions) and the quoin `Node` components that rely on
+# it. Adapters that carry an explicit `RouterHandle` per surface (e.g.
+# `navi-router-nsh`) turn it off with `default-features = false`.
+thread-local = []
 # Validation integrations are implemented in navi-router-core; forward here
 # so downstream crates only need `navi-router = { features = ["validator"] }`.
 validator = ["navi-router-core/validator"]

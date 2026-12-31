@@ -109,6 +109,7 @@ pub fn init_event_log() {
 ///
 /// # Panics
 /// Panics when no router is installed on this thread.
+#[cfg(feature = "thread-local")]
 pub fn push_event(event: RouterEvent) {
     crate::RouterHandle::current().events().push(event);
 }
@@ -121,11 +122,13 @@ pub fn push_event_to(log: &EventLog, event: RouterEvent) {
 /// A snapshot of the thread-current router's event log (empty when no
 /// router is installed).
 #[must_use]
+#[cfg(feature = "thread-local")]
 pub fn get_event_log() -> Vec<TimedEvent> {
     crate::RouterHandle::try_current().map_or_default(|handle| handle.events().get())
 }
 
 /// Clears the thread-current router's event log.
+#[cfg(feature = "thread-local")]
 pub fn clear_event_log() {
     if let Some(handle) = crate::RouterHandle::try_current() {
         handle.events().clear();
