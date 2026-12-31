@@ -32,10 +32,19 @@ pub fn nsh_host(revision: NshSignal<u64>) -> RouterHost {
     let owner = Owner::current();
     let raw = revision.as_nsh();
     RouterHost {
+        // NSH runs effects synchronously on a signal write, and the app's
+        // render reads the router state: bumping the revision from inside a
+        // router mutation (an async task's navigation, a commit) would
+        // re-enter the handle while its write lock is held. Defer the bump
+        // to an engine task so it runs once the mutation has released it.
         refresh: Rc::new(move || {
-            if let Some(current) = raw.try_get() {
-                let _ = raw.try_set(current.wrapping_add(1));
-            }
+            owner.run(|| {
+                drop(spawn(async move {
+                    if let Some(current) = raw.try_get() {
+                        let _ = raw.try_set(current.wrapping_add(1));
+                    }
+                }));
+            });
         }),
         spawn: Rc::new(move |future| {
             owner.run(|| {
