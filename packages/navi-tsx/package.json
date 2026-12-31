@@ -1,0 +1,21 @@
+{
+  "name": "navi-tsx",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Typed file-based routing for Native Shell (NSH) TSX apps, aligned with navi's Rust route conventions.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./node": "./src/node.ts",
+    "./nsh": "./src/nsh.ts",
+    "./components": "./src/components.tsx"
+  },
+  "bin": {
+    "navi-tsx": "./src/cli.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "manifest": "bun src/cli.ts"
+  }
+}
