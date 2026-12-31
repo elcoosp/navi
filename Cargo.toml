@@ -10,7 +10,7 @@ members = [
     "navi-devtools",
     "example-app",
     "navi-router-core",
-    "navi-router-nsh",
+    "navi-nsh",
 ]
 
 [workspace.package]

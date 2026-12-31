@@ -32,8 +32,8 @@ pub use quoin_core::sleep;
 
 // Adapter-specific modules and types
 // The quoin `Node` components read the thread-current router
-// (`RouterHandle::try_current`); native adapters with an explicit handle
-// per surface build their own components (see `navi-router-nsh`).
+// (`RouterHandle::try_current`); native adapters with an explicit handle per surface can turn
+// `thread-local` off; the NSH glue lives in `navi-nsh`.
 #[cfg(feature = "thread-local")]
 pub mod components;
 pub mod event_bus;
