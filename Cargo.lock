@@ -5591,6 +5591,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "navi-nshm"
+version = "0.2.0"
+dependencies = [
+ "navi-router-core",
+ "nsh-core",
+ "nsh-macros",
+ "parking_lot 0.13.0",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "navi-router"
 version = "0.2.0"
 dependencies = [
