@@ -2408,7 +2408,7 @@ dependencies = [
 
 [[package]]
 name = "example-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "env_logger",
  "garde",
@@ -4238,7 +4238,7 @@ dependencies = [
 
 [[package]]
 name = "history-navigation"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "criterion",
  "send_wrapper",
@@ -5534,7 +5534,7 @@ dependencies = [
 
 [[package]]
 name = "navi-codegen"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "navi-router-core",
@@ -5546,11 +5546,11 @@ dependencies = [
 
 [[package]]
 name = "navi-core"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "navi-devtools"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "criterion",
@@ -5567,7 +5567,7 @@ dependencies = [
 
 [[package]]
 name = "navi-macros"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5576,7 +5576,7 @@ dependencies = [
 
 [[package]]
 name = "navi-nsh"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "log",
  "navi-core",
@@ -5592,7 +5592,7 @@ dependencies = [
 
 [[package]]
 name = "navi-nshm"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "navi-router-core",
  "nsh-core",
@@ -5604,7 +5604,7 @@ dependencies = [
 
 [[package]]
 name = "navi-router"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "criterion",
@@ -5624,7 +5624,7 @@ dependencies = [
 
 [[package]]
 name = "navi-router-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "criterion",
  "futures",
@@ -5645,7 +5645,7 @@ dependencies = [
 
 [[package]]
 name = "navi-test"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "futures",
  "navi-core",

@@ -46,6 +46,28 @@ pub fn address_of(location: &Location) -> String {
     }
 }
 
+/// The router address (`pathname?query#hash`) of an app URL: an `http(s)`
+/// page URL loses its origin, any other URL (a scheme link, a relative
+/// path) loses its scheme and authority. The inverse of publishing an
+/// address on the web.
+#[must_use]
+pub(crate) fn path_of_url(url: &str) -> String {
+    let path = match url.split_once("://") {
+        Some((scheme, rest))
+            if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") =>
+        {
+            rest.find(['/', '?', '#']).map_or("/", |at| &rest[at..])
+        }
+        Some((_, rest)) => rest,
+        None => url,
+    };
+    if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("/{path}")
+    }
+}
+
 /// A change listener: called with the new address after every committed
 /// move.
 type ChangeListener = Box<dyn Fn(&str) + Send + Sync>;
@@ -326,6 +348,25 @@ mod tests {
                 "/".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn app_urls_map_to_router_addresses() {
+        for (url, path) in [
+            (
+                "http://127.0.0.1:4173/users/42?tab=posts#top",
+                "/users/42?tab=posts#top",
+            ),
+            ("https://example.com", "/"),
+            ("https://example.com/", "/"),
+            ("https://example.com?q=1", "/?q=1"),
+            ("myapp://person/42", "/person/42"),
+            ("myapp:///person/42?q=1", "/person/42?q=1"),
+            ("/already/a/path", "/already/a/path"),
+            ("", "/"),
+        ] {
+            assert_eq!(path_of_url(url), path, "{url}");
+        }
     }
 
     #[test]
