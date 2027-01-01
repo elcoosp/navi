@@ -3149,7 +3149,7 @@ dependencies = [
 [[package]]
 name = "gpui-base"
 version = "1.2.0"
-source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#196c095038d326615b0f33fd5ecd3fcfa818b4b4"
+source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#d0b5782f0769cc0206557027d3bc9d1b5d109d94"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -3193,7 +3193,7 @@ dependencies = [
 [[package]]
 name = "gpui-component"
 version = "1.2.0"
-source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#196c095038d326615b0f33fd5ecd3fcfa818b4b4"
+source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#d0b5782f0769cc0206557027d3bc9d1b5d109d94"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -3241,7 +3241,7 @@ dependencies = [
 [[package]]
 name = "gpui-component-macros"
 version = "1.2.0"
-source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#196c095038d326615b0f33fd5ecd3fcfa818b4b4"
+source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#d0b5782f0769cc0206557027d3bc9d1b5d109d94"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -3614,7 +3614,7 @@ dependencies = [
 [[package]]
 name = "gpui-kit"
 version = "1.2.0"
-source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#196c095038d326615b0f33fd5ecd3fcfa818b4b4"
+source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#d0b5782f0769cc0206557027d3bc9d1b5d109d94"
 dependencies = [
  "gpui",
  "gpui-base",
@@ -3630,7 +3630,7 @@ dependencies = [
 [[package]]
 name = "gpui-kit-assets"
 version = "1.2.0"
-source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#196c095038d326615b0f33fd5ecd3fcfa818b4b4"
+source = "git+https://github.com/longbridge/gpui-kit?branch=main#crates/kit#d0b5782f0769cc0206557027d3bc9d1b5d109d94"
 dependencies = [
  "anyhow",
  "gpui",
