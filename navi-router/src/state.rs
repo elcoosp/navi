@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use std::cell::OnceCell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 pub use navi_router_core::AnyData;
 
@@ -455,6 +455,10 @@ pub struct RouterState {
     next_intent_generation: u64,
     /// Framework-agnostic host seam (repaint + UI-thread spawn).
     pub host: RouterHost,
+    /// Weak reference to the `Arc<RwLock<Self>>` that owns this state,
+    /// set by `RouterHandle::new_with_options`; lets spawned async
+    /// continuations recover a handle without a thread-local slot.
+    self_weak: Weak<RwLock<RouterState>>,
     /// Opaque window identity for `navi-core`'s context tree.
     pub window_key: WindowKey,
     /// Opaque root-view identifier assigned by the embedding application.
@@ -526,6 +530,7 @@ impl RouterHandle {
     }
 }
 
+#[cfg(feature = "thread-local")]
 thread_local! {
     static CURRENT: std::cell::RefCell<Option<RouterHandle>> =
         const { std::cell::RefCell::new(None) };
@@ -547,9 +552,10 @@ impl RouterHandle {
         // UI thread, and cross-thread use is guarded by `SendWrapper` at
         // the embedding layer (`arc_with_non_send_sync` is allowed with
         // this rationale in the workspace lints table).
-        Self {
-            state: Arc::new(RwLock::new(state)),
-        }
+        let state = Arc::new(RwLock::new(state));
+        let weak = Arc::downgrade(&state);
+        state.write().self_weak = weak;
+        Self { state }
     }
 
     /// Creates a router handle with default options.
@@ -571,11 +577,13 @@ impl RouterHandle {
 
     /// Installs this handle as the thread-current router (used by hooks
     /// macros and the components' no-context constructors).
+    #[cfg(feature = "thread-local")]
     pub fn install_current(&self) {
         CURRENT.with(|slot| *slot.borrow_mut() = Some(self.clone()));
     }
 
     /// Removes the thread-current router when it is this handle.
+    #[cfg(feature = "thread-local")]
     pub fn uninstall_current(&self) {
         CURRENT.with(|slot| {
             let is_current = slot
@@ -593,6 +601,7 @@ impl RouterHandle {
     /// # Panics
     /// Panics when no router was installed on this thread (parity with the
     /// classic global accessor).
+    #[cfg(feature = "thread-local")]
     #[must_use]
     pub fn current() -> Self {
         Self::try_current().unwrap_or_else(|| {
@@ -601,6 +610,7 @@ impl RouterHandle {
     }
 
     /// The thread-current router handle, when one is installed.
+    #[cfg(feature = "thread-local")]
     #[must_use]
     pub fn try_current() -> Option<Self> {
         CURRENT.with(|slot| slot.borrow().clone())
@@ -701,6 +711,7 @@ impl RouterState {
             context_cache: FxHashMap::default(),
             loader_states: FxHashMap::default(),
             host,
+            self_weak: Weak::new(),
             window_key,
             root_view: None,
             not_found_mode: options.not_found_mode,
@@ -2061,10 +2072,9 @@ impl RouterState {
 /// Extracts the [`RouterHandle`] sharing `state`. Used inside state methods
 /// that spawn async continuations: those continuations must mutate the same
 /// shared state, and the handle is the cheapest way to carry it.
-fn current_handle_of(_state: &RouterState) -> RouterHandle {
-    RouterHandle::try_current().unwrap_or_else(|| {
-        panic!(
-            "router async continuation requires the RouterHandle to be installed (RouterProvider::install or RouterHandle::install_current)"
-        )
-    })
+fn current_handle_of(state: &RouterState) -> RouterHandle {
+    let state = state.self_weak.upgrade().unwrap_or_else(|| {
+        panic!("router async continuation runs after the RouterHandle was dropped")
+    });
+    RouterHandle { state }
 }

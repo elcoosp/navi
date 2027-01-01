@@ -1,0 +1,39 @@
+[package]
+documentation = "https://navi.vercel.app"
+
+description = "Native Shell (NSH) glue for the navi router: host seam, OS back, deep links, address"
+license = "MIT"
+repository = "https://github.com/elcoosp/navi"
+readme = "../README.md"
+name = "navi-nsh"
+keywords = ["router", "navigation", "nsh", "native-shell"]
+version.workspace = true
+edition = "2024"
+
+[dependencies]
+# Framework-agnostic router + the quoin `Node` components (RouterProvider,
+# Outlet, Link, ScrollRestoration, SuspenseBoundary, ErrorBoundary). The
+# generic components live in navi-router and are reused as is; this crate
+# only adds the NSH glue (host, OS back, deep links, address publication).
+navi-router = { path = "../navi-router" }
+navi-core = { path = "../navi-core" }
+quoin-ui = { workspace = true }
+# NSH reactivity: the revision signal is a quoin `NshSignal`.
+quoin-nsh = { git = "https://github.com/elcoosp/quoin", branch = "feat/quoin-nsh" }
+# NSH's platform-independent core: engine-thread tasks, OS back, address.
+nsh-core = "=0.12.0"
+parking_lot = "0.13"
+serde_json = "1.0"
+log = "0.4"
+
+[features]
+default = []
+# Deep-link intake through `navi_router::deep_link` (nexum-core).
+nexum = ["navi-router/nexum"]
+
+[dev-dependencies]
+nsh-testing = "=0.12.0"
+nsh-engine = "=0.12.0"
+
+[lints]
+workspace = true

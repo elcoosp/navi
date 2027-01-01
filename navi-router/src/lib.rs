@@ -31,6 +31,10 @@ pub use navi_router_core::{NOT_FOUND_ROOT_ID, not_found_probe_ids, not_found_reg
 pub use quoin_core::sleep;
 
 // Adapter-specific modules and types
+// The quoin `Node` components read the thread-current router
+// (`RouterHandle::try_current`); native adapters with an explicit handle per surface can turn
+// `thread-local` off; the NSH glue lives in `navi-nsh`.
+#[cfg(feature = "thread-local")]
 pub mod components;
 pub mod event_bus;
 pub mod navigator;
@@ -40,6 +44,7 @@ pub mod state;
 #[cfg(feature = "nexum")]
 pub mod deep_link;
 
+#[cfg(feature = "thread-local")]
 pub use components::{
     Awaited, ErrorBoundary, Link, Outlet, PreloadType, RouterProvider, ScrollRestoration,
     SuspenseBoundary, register_route_component,

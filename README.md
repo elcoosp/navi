@@ -37,6 +37,18 @@ Selecting a framework is a feature flag on your crate — see
 itself; GPUI subtrees remain reachable through quoin's `rsx!` escape hatch
 (`gpui-rsx-classes` is enabled automatically with the `gpui` feature).
 
+## Native Shell (NSH)
+
+NSH support is an optional adapter crate, `navi-nsh` (no backend code lives
+in `navi-router`). It is the thin NSH glue around the framework-agnostic
+quoin `Node` components: `RouterHost` binding (`nsh_host`), an explicit
+`NshRouter` handle per surface, OS back interception, deep-link intake
+(`nexum` feature) and address publication. Rendering the `quoin_ui::Node`
+tree into `nsh_core` elements is done by the quoin adapter (`quoin-ui-nsh`),
+not by navi. There is no facade crate today; the entry point is
+`navi-nsh` (`NshRouter::new` + `NshRouter::provider_node`) and its
+`quoin-nsh` dependency currently points at quoin's `feat/quoin-nsh` branch.
+
 ## Features
 
 - **Framework‑agnostic core**: routing, loaders, cache, guards and devtools
