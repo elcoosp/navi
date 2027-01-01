@@ -75,11 +75,36 @@ needs to display unmatched paths.
 | `back` / `forward` | `() => Promise<boolean>` | Resolves with whether the history moved. |
 | `go` | `(delta: number) => void` | Relative history move. |
 | `canGoBack` / `canGoForward` | `() => boolean` | History bounds. |
-| `syncAddress` | `(enabled?: boolean) => Promise<boolean>` | Publishes the location as the NSH app URL (`UrlScheme`). |
+| `syncAddress` | `(enabled?: boolean) => Promise<boolean>` | Publishes the location as the NSH app URL (`UrlScheme`) and follows the moves the app did not make. |
 
 Deep links (`UrlScheme.on("open", ...)`) stay in TSX: parse the URL and call
 `Navi.navigate(path)`. Address publication (`UrlScheme.setUrl`) can be turned
 on with `Navi.syncAddress(true)`.
+
+## Browser history (web target)
+
+With `syncAddress(true)` the router keeps the app URL and the browser history
+in step:
+
+- `Navi.push` (and `Navi.navigate(path)` without `replace`) publishes the new
+  address with `HistoryBehavior::Push` (`history.pushState`): one browser
+  history entry per push, so the browser's Back steps through the app.
+- `Navi.replace`, `Navi.navigate(path, true)`, `back`, `forward` and `go`
+  publish with `HistoryBehavior::Replace` (`history.replaceState`).
+- Address moves the router did not make (`UrlScheme.on("change")`: the
+  browser's back/forward to an entry the app's pages do not account for, a
+  typed address) are read from NSH's app URL change stream and routed as a
+  replace, without writing the address back. An address that equals the
+  current location, or that matches no route, changes nothing.
+
+An app that syncs the address needs no `UrlScheme.on("change", ...)` handler
+of its own: NSH hands each app URL move to one waiter at a time, so the
+router's subscription and a TSX `change` listener compete for the same
+events (the router's started with `syncAddress(true)` wins).
+
+On the native targets the app URL is merely kept for `UrlScheme.url()`
+(there is no browser history), so both behaviors are the same; deep links
+still arrive as `UrlScheme.on("open", ...)` in TSX.
 
 ## Rust host
 
